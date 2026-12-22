@@ -12,7 +12,10 @@
 const main = document.getElementById('main');
 const modalContainer = document.getElementById('modal-container');
 // 彈窗開住時鎖住背後頁面，避免 iOS 把手勢交給背景捲動
-if (modalContainer) new MutationObserver(() => document.documentElement.classList.toggle('modal-open', !!modalContainer.firstElementChild)).observe(modalContainer, { childList: true });
+if (modalContainer) new MutationObserver(() => {
+  document.documentElement.classList.toggle('modal-open', !!modalContainer.firstElementChild);
+  if (modalContainer.firstElementChild) ensureBackEntry();
+}).observe(modalContainer, { childList: true });
 // iOS 收起鍵盤後，固定喺底部嘅導航列有時會停留喺鍵盤原本嘅位置：輸入時先隱藏導航列，
 // 鍵盤收起後再顯示並輕推捲動位置，令瀏覽器重新計算位置 (只切換 class，唔追蹤鍵盤高度)
 (function () {
@@ -193,7 +196,7 @@ const I18N = {
     empty_cellar: "酒櫃目前是空的<br>先拍一瓶酒標開始吧。",
     empty_recent_loggedin: "尚未有最近加入的酒款<br>拍一瓶酒標，開始建立您的酒窖。",
     space_cooler: "未開",
-    space_wood: "已飲",
+    space_wood: "已開",
     space_bar: "飲盡",
     space_kept: "珍藏",
     space_gift: "饋贈",
@@ -335,6 +338,7 @@ function toggleLanguage() {
   else if (currentView === 'home') renderHome();
   else if (currentView === 'cellar') renderCellar();
   else if (currentView === 'explore') renderExplore();
+  else if (navKey === 'scan' && scanScreen) scanScreen();
 
   // 若當前設定彈窗開啟，同步刷新繁英文字
   const settingsModal = document.querySelector('.modal-card');
@@ -422,6 +426,58 @@ function categoryEmoji(c) {
   })[c] || '🍾';
 }
 
+/* ---------------- 頁面歷史：手機返回鍵、返回時還原捲動位置 ---------------- */
+// navKey：'home' | 'cellar' | 'explore' | 'scan' | 'detail:<id>'；每頁在 render 開始時呼叫 enterView
+let navKey = null, navDepth = 0, navPop = null;
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+
+function enterView(key) {
+  const y = navPop ? (navPop.y || 0) : key === navKey ? window.scrollY : 0;
+  if (!navPop && key !== navKey) {
+    if (navKey === null) { navDepth = (history.state && history.state.d) || 0; history.replaceState({ v: key, d: navDepth }, ''); }
+    else if (navKey === 'scan') history.replaceState({ v: key, d: navDepth }, ''); // 辨識畫面不留在歷史
+    else pushEntry(key);
+  }
+  navKey = key;
+  queueMicrotask(() => { if (navKey === key) window.scrollTo(0, y); }); // 等 render 寫入內容後才捲動
+}
+function pushEntry(key) {
+  history.replaceState({ ...history.state, y: window.scrollY }, '');
+  history.pushState({ v: key, d: ++navDepth }, '');
+}
+// 在第一頁打開彈窗時補一格歷史，否則返回鍵會直接離開 App
+function ensureBackEntry() { if (navKey && navDepth === 0) pushEntry(navKey); }
+// 返回鍵先處理最上層的視窗；載入中、年齡確認等不可略過的彈窗只會攔住返回
+function closeTopLayer() {
+  const dlg = document.getElementById('dlg-overlay');
+  if (dlg && !dlg.classList.contains('out')) { (dlg.querySelector('.dlg-cancel') || dlg.querySelector('.dlg-ok')).click(); return true; }
+  if (document.getElementById('crop-modal').style.display !== 'none') { closeCropModal(); return true; }
+  const ov = modalContainer.firstElementChild;
+  if (ov && ov.hasAttribute('onclick')) closeModal();
+  return !!ov;
+}
+window.addEventListener('popstate', e => {
+  if (closeTopLayer()) { history.pushState({ v: navKey, d: navDepth }, ''); return; }
+  const s = e.state || {};
+  if (s.v && s.v === navKey) { navDepth = s.d || 0; history.back(); return; } // 補上的那一格：直接再退一步
+  navPop = s;
+  navDepth = navPop.d || 0;
+  const v = navPop.v || 'home';
+  try {
+    if (v.startsWith('detail:')) renderBottleDetail(v.slice(7));
+    else if (v === 'cellar') renderCellar();
+    else if (v === 'explore') renderExplore();
+    else renderHome();
+  } finally { navPop = null; }
+});
+function goBack() {
+  if (navDepth > 0) history.back();
+  else if (currentView === 'cellar') renderCellar();
+  else goHome();
+}
+// 儲存或連線完成後更新詳情頁；用戶已離開就不可把他拉回來
+function refreshDetail(id) { if (navKey === 'detail:' + id) renderBottleDetail(id); }
+
 function setActiveNav(id) {
   document.querySelectorAll('.navbtn').forEach(x => x.classList.remove('active'));
   const el = document.getElementById(id);
@@ -503,6 +559,7 @@ async function refreshQuota() {
 }
 
 function renderHome() {
+  enterView('home');
   window._detailId = null;
   currentView = 'home';
   setActiveNav('nav-home');
@@ -524,6 +581,7 @@ function renderHome() {
             </svg>
           </button>
           <span class="upload-subtext" onclick="openGallery()">${t('choose_album')}</span>
+          ${failedScan ? `<button class="btn btn-ghost btn-sm" style="margin-top:14px;" onclick="runScan(failedScan)">${zh ? '重試上次未完成的相片' : 'Retry the last photo'}</button>` : ''}
         </div>
       </section>
 
@@ -664,6 +722,7 @@ async function addRecoToWishlist(i) {
 }
 
 function renderCellar() {
+  enterView('cellar');
   window._detailId = null;
   currentView = 'cellar';
   setActiveNav('nav-cellar');
@@ -1035,7 +1094,7 @@ function setBuyPrice(id) {
   const el = document.getElementById('buy-input'); if (!el) return;
   const v = parseFloat(String(el.value).replace(/,/g, ''));
   if (!isFinite(v) || v <= 0) { delete b.buy; } else { b.buy = { amt: v, cur: priceCur() }; reportCommunityPrice(b); }
-  saveBottleToDB(b).then(() => renderBottleDetail(id));
+  saveBottleToDB(b).then(() => refreshDetail(id));
 }
 // 社群成交價：只送酒款屬性與換算成美元的買入價，不含身份；需開啟購買建議/匿名統計
 function reportCommunityPrice(b) {
@@ -1301,6 +1360,7 @@ function renderVerdictCard(b) {
       </div>
       ${d.reason ? `<div class="verdict-reason">${esc(d.reason)}</div>` : ''}
       ${priceNote(b) ? `<div class="verdict-reason verdict-price">${esc(priceNote(b))}</div>` : ''}
+      ${verdictActionHTML(b, d.key)}
       <details class="verdict-others" open>
         <summary>${zh ? '其他選擇' : 'Other options'}</summary>
         ${others.map(o => `
@@ -1312,25 +1372,18 @@ function renderVerdictCard(b) {
     </div>`;
 }
 
-async function verdictAct(id, key) {
-  if (blockIfVisitor()) return;
-  const b = (window.cellar || []).find(x => String(x.id) === String(id));
-  if (!b) return;
-  if (key === 'drink') {
-    if (b.status !== 'opened') { b.status = 'opened'; await saveBottleToDB(b); }
-    renderBottleDetail(id);
-    openAddSessionModal(id);
-  } else if (key === 'open') {
-    openPourParty(id);
-  } else if (key === 'keep') {
-    b.status = 'kept';
-    await saveBottleToDB(b);
-    showToast(currentLang === 'zh' ? '💎 已放入「收藏」，不急著開' : '💎 Moved to Kept');
-    renderBottleDetail(id);
-  } else if (key === 'gift') {
-    openShareActionSheet(id);
-    showToast(currentLang === 'zh' ? '🎁 贈出後，請在下方將酒移至「饋贈」' : '🎁 Tap "Gifted" below once given');
-  }
+// 建議的下一步；已飲盡、已饋贈、願望清單或已在珍藏的酒沒有可做的動作
+function verdictActionHTML(b, key) {
+  const inHand = ['unopened', 'opened'].includes(b.status);
+  if (isVisitorMode || !(inHand || (b.status === 'kept' && key !== 'keep'))) return '';
+  const zh = currentLang === 'zh', id = esc(b.id);
+  const [label, act] = {
+    drink: [zh ? '記錄這次品鑑' : 'Log this pour', `openAddSessionModal('${id}')`],
+    open: [zh ? '約朋友共飲' : 'Invite friends', `openPourParty('${id}')`],
+    keep: [zh ? '移至珍藏' : 'Move to Treasured', `moveStatus('${id}', 'kept')`],
+    gift: [zh ? '標示為已饋贈' : 'Mark as gifted', `moveStatus('${id}', 'gifted')`]
+  }[key];
+  return `<button class="btn btn-primary btn-block verdict-act" onclick="${act}">${label}</button>`;
 }
 
 /* ---------------- 稀有度與收集冊 ---------------- */
@@ -1424,7 +1477,7 @@ async function sendPourParty(id) {
     ? `🍾 我想開「${bottleName(b)}」，${date}${place ? ' 在' + place : ''}，一起來品嚐嗎？${msg ? '\n' + msg : ''}\n我用 BottleSense 記錄每次開瓶：`
     : `🍾 Let's open "${bottleName(b)}" ${date}${place ? ' at ' + place : ''}.${msg ? '\n' + msg : ''}\nI log every bottle with BottleSense:`;
   closeModal();
-  renderBottleDetail(id);
+  refreshDetail(id);
   try {
     if (navigator.share) { await navigator.share({ title: 'BottleSense', text, url: link }); return; }
   } catch (e) { if (e && e.name === 'AbortError') return; }
@@ -1561,6 +1614,7 @@ async function shareMemoryCard() {
 function renderBottleDetail(id) {
   const b = (window.cellar || []).find(x => String(x.id) === String(id));
   if (!b) { renderCellar(); return; }
+  enterView('detail:' + id);
   window._detailId = id;
 
   const x = safeIdentification(b);
@@ -1581,7 +1635,7 @@ function renderBottleDetail(id) {
   main.innerHTML = `
     <div class="view" style="padding-bottom: 60px;">
       <div class="back-row">
-        <button class="btn btn-ghost" style="padding:8px 14px; font-size:14px;" onclick="${currentView === 'cellar' ? 'renderCellar()' : 'goHome()'}">
+        <button class="btn btn-ghost" style="padding:8px 14px; font-size:14px;" onclick="goBack()">
           ${t('back')}
         </button>
         ${isVisitorMode ? '' : `<div style="display:flex; gap:8px; align-items:center;">
@@ -1600,7 +1654,7 @@ function renderBottleDetail(id) {
         ${confidence ? `
           <div class="confidence-seal ${confidence >= 80 ? 'seal-high' : confidence >= 55 ? 'seal-medium' : 'seal-low'}">
             <div class="seal-pct">${Math.round(confidence)}%</div>
-            <div class="seal-label">CONF</div>
+            <div class="seal-label">${currentLang === 'zh' ? '可信度' : 'Conf'}</div>
           </div>
         ` : ''}
 
@@ -1612,15 +1666,11 @@ function renderBottleDetail(id) {
         </div>
 
         <div class="label-name">${esc(bottleName(b))}</div>
-        <div class="label-sub">${esc([bottleCountryDisp(b), bottleRegionDisp(b)].filter(Boolean).join(' · '))}</div>
-
-        <div class="label-facts">
-          <div><div class="fact-label">VINTAGE</div><div class="fact-value">${esc(dz(bottleVintage(b)))}</div></div>
-          <div><div class="fact-label">CATEGORY</div><div class="fact-value">${esc(dz(bottleCategory(b)))}</div></div>
-          <div><div class="fact-label">COUNTRY</div><div class="fact-value">${esc(bottleCountryDisp(b) || (currentLang==='zh'?'未知':'Unknown'))}</div></div>
-          <div><div class="fact-label">REGION</div><div class="fact-value">${esc(bottleRegionDisp(b) || (currentLang==='zh'?'未知':'Unknown'))}</div></div>
-        </div>
+        <div class="label-sub">${esc([dz(bottleVintage(b)), bottleCountryDisp(b), bottleRegionDisp(b)].filter(Boolean).join(' · '))}</div>
       </div>
+
+      <!-- 處理建議：App 的核心，放在第一屏 -->
+      ${renderVerdictCard(b)}
 
       <!-- 2. 八維價值地圖 (數據先行) -->
       ${(() => { const r = renderRadar(vm); return r ? `${r}` : ''; })()}
@@ -1630,9 +1680,6 @@ function renderBottleDetail(id) {
 
       <!-- 價格參考 -->
       ${priceCardHTML(b)}
-
-      <!-- 3. 建議 -->
-      ${renderVerdictCard(b)}
 
       <!-- 配餐建議 -->
       ${pairingCardHTML(b)}
@@ -1681,7 +1728,7 @@ function timelineHTML(b) {
     </div>` : '';
   const items = shown.map((x, i0) => {
     const side = i0 % 2 === 0 ? 'tl-left' : 'tl-right';
-    const op = (shown.length > 1 ? 0.5 + 0.5 * (i0 / (shown.length - 1)) : 1).toFixed(2);
+    const op = (shown.length > 1 ? 0.75 + 0.25 * (i0 / (shown.length - 1)) : 1).toFixed(2);
     const stChip = x.st ? `<span class="tl-st tl-st-${x.st === 'finished' ? 'fin' : 'op'}">${x.st === 'finished' ? t('space_bar') : t('space_wood')}</span>` : '';
     return `
     <div class="tl-item ${side}" style="opacity:${op}">
@@ -1776,12 +1823,11 @@ function renderRadar(vm) {
     const labelDist = R + 22;
     const lx = cx + labelDist * Math.cos(angle);
     const ly = cy + labelDist * Math.sin(angle) + 4;
-    const val = vm[k] ?? '60';
     let anchor = "middle";
     if (Math.cos(angle) > 0.3) anchor = "start";
     else if (Math.cos(angle) < -0.3) anchor = "end";
 
-    return `<text x="${lx}" y="${ly}" fill="#D4AF37" font-size="10.5" font-family="var(--mono)" font-weight="600" text-anchor="${anchor}">${labels[k]} <tspan fill="#f5e08b" font-weight="700">${val}</tspan></text>`;
+    return `<text x="${lx}" y="${ly}" fill="#D4AF37" font-size="14" font-family="var(--sans)" font-weight="500" text-anchor="${anchor}">${labels[k]}</text>`;
   }).join('');
 
   const legend = dimKeys.map(k=>`
@@ -1840,7 +1886,9 @@ async function moveStatus(id, newStatus) {
   b.status = newStatus;
   await saveBottleToDB(b);
   if (newStatus === 'wishlist' && !wasWish) sendDemandSignal('wishlist', b);
-  renderBottleDetail(id);
+  const label = { unopened: 'space_cooler', opened: 'space_wood', finished: 'space_bar', kept: 'space_kept', gifted: 'space_gift', wishlist: 'space_wish' }[newStatus];
+  showToast((currentLang === 'zh' ? '✓ 已移至「' : '✓ Moved to ') + t(label) + (currentLang === 'zh' ? '」' : ''));
+  refreshDetail(id);
 }
 
 function openEditBottleModal(id) {
@@ -1904,7 +1952,7 @@ async function saveEditedBottle(id) {
 
   await saveBottleToDB(b);
   closeModal();
-  renderBottleDetail(id);
+  refreshDetail(id);
 }
 
 let currentSessionRating = 5;
@@ -2095,7 +2143,7 @@ async function deleteSession(bottleId, sessionId) {
   b.tastings = b.tastings.filter(q => String(q.id) !== String(sessionId));
   syncBottleFromTastings(b, setStatus);
   await saveBottleToDB(b);
-  renderBottleDetail(bottleId);
+  refreshDetail(bottleId);
   showToast(zh ? '✓ 已刪除紀錄' : '✓ Log deleted');
 }
 async function saveNewSession(bottleId) {
@@ -2131,7 +2179,7 @@ async function saveNewSession(bottleId) {
     syncBottleFromTastings(b, newSession.st !== oldSt && latestTasting(b) === newSession);
     await saveBottleToDB(b);
     closeModal();
-    renderBottleDetail(bottleId);
+    refreshDetail(bottleId);
     showToast(currentLang === 'zh' ? '✓ 已更新紀錄' : '✓ Log updated');
     return;
   }
@@ -2141,7 +2189,7 @@ async function saveNewSession(bottleId) {
   delete b.party;
   await saveBottleToDB(b);
   closeModal();
-  renderBottleDetail(bottleId);
+  refreshDetail(bottleId);
   openMemoryCard(bottleId, newSession.id, true);
 }
 
@@ -2790,6 +2838,7 @@ function isMyExploreItem(b, myShareId, myProfileName, myBoundEmail) {
 
 // 3. 探索頁面渲染（純粹單一世界地圖容器，零圖層切換）
 async function renderExplore() {
+  enterView('explore');
   window._detailId = null;
   currentView = 'explore';
   setActiveNav('nav-explore');
@@ -3142,12 +3191,12 @@ function renderFeedView() {
             <div class="bottle-info" style="flex:1; min-width:0;">
               <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:4px;">
                 <div class="bottle-name">${esc(bottleName(b))}</div>
-                ${isMine ? `<span style="font-size:10px; font-family:var(--mono); color:#D4AF37; background:rgba(212,175,55,0.15); border:1px solid rgba(212,175,55,0.3); padding:1px 6px; border-radius:4px; white-space:nowrap;">${zh?'我的分享':'Mine'}</span>` : (isStar(b) ? `<span class="feed-starred">&#9733;</span>` : '')}
+                ${isMine ? `<span style="font-size:12px; font-family:var(--mono); color:#D4AF37; background:rgba(212,175,55,0.15); border:1px solid rgba(212,175,55,0.3); padding:1px 6px; border-radius:4px; white-space:nowrap;">${zh?'我的分享':'Mine'}</span>` : (isStar(b) ? `<span class="feed-starred">&#9733;</span>` : '')}
               </div>
               <div style="font-size:12.5px; color:var(--gold); margin-top:2px;">&#9733; ${b.personalRating||5}/5 ・ ${esc(b.author||'品飲同好')}</div>
               ${place ? `<div class="feed-place">📍 ${esc(placeLabel(place))}</div>` : ''}
               <div style="font-size:13px; color:var(--text-muted); margin-top:4px;">"${esc(b.diary?.notes || (zh ? '無額外筆記' : 'No notes'))}"</div>
-              <div style="font-size:11.5px; color:var(--text-faint); margin-top:8px; display:flex; align-items:center; justify-content:space-between; gap:6px;">
+              <div style="font-size:12px; color:var(--text-faint); margin-top:8px; display:flex; align-items:center; justify-content:space-between; gap:6px;">
                 <span style="flex:1;"></span>
                 ${undo}
                 <button class="feed-detail-link" onclick="event.stopPropagation(); openSharedTastingModal('${esc(b.id)}')" title="${zh?'查看分享內容':'View'}">
@@ -3437,7 +3486,7 @@ function openSharedTastingModal(bottleId) {
       <div class="modal-card" role="dialog" aria-modal="true" style="max-width:380px; padding:22px 20px;">
         <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px;">
           <div style="flex:1; padding-right:10px;">
-            <div style="font-size:11px; color:var(--gold); font-family:var(--mono); text-transform:uppercase; letter-spacing:0.5px;">
+            <div style="font-size:12px; color:var(--gold); font-family:var(--mono); text-transform:uppercase; letter-spacing:0.5px;">
               ${esc(dz(bottleCategory(b)))} ${bottleVintage(b)!=='無年份' && bottleVintage(b)!=='NV'?'・ '+esc(bottleVintage(b)):''}
             </div>
             <h3 style="font-family:var(--serif); font-size:18px; margin-top:2px; color:var(--text); line-height:1.35;">
@@ -3468,11 +3517,11 @@ function openSharedTastingModal(bottleId) {
         <div style="font-size:12.5px; color:var(--text-muted); padding:0 2px; margin-bottom:16px; display:flex; flex-direction:column; gap:6px;">
           <div>🍷 ${currentLang==='zh'?'產區':'Origin'}: <strong style="color:var(--text);">${esc((c + ' ' + (r || '')).trim() || '—')}</strong></div>
           ${tastingPlaceOf(b) ? `<div>📍 ${currentLang==='zh'?'開飲地點':'Tasted at'}: <strong style="color:var(--gold);">${esc(tastingPlaceOf(b))}</strong>
-            <span style="color:var(--text-faint); font-size:11px;"> · ${currentLang==='zh'?'地圖 Pin 位置以此為準':'map pin uses this'}</span></div>` : ''}
+            <span style="color:var(--text-faint); font-size:12px;"> · ${currentLang==='zh'?'地圖 Pin 位置以此為準':'map pin uses this'}</span></div>` : ''}
           ${b.diary?.date ? `<div>📅 ${currentLang==='zh'?'品飲日期':'Date'}: ${esc(b.diary.date)}</div>` : ''}
         </div>
 
-        ${(typeof isMyExploreItem === 'function' && b.ownerShareId && !isMyExploreItem(b, _myShareIdCache, localStorage.getItem('bottlesense_profile_name'), localStorage.getItem('bottlesense_account_bound'))) ? `<div style="text-align:right; margin:-6px 0 10px;"><button class="btn btn-ghost btn-sm" style="font-size:11px; padding:3px 8px; color:var(--text-faint);" onclick="reportExploreItem('${esc(b.id)}')">⚑ ${currentLang==='zh'?'檢舉':'Report'}</button></div>` : ''}
+        ${(typeof isMyExploreItem === 'function' && b.ownerShareId && !isMyExploreItem(b, _myShareIdCache, localStorage.getItem('bottlesense_profile_name'), localStorage.getItem('bottlesense_account_bound'))) ? `<div style="text-align:right; margin:-6px 0 10px;"><button class="btn btn-ghost btn-sm" style="font-size:12px; padding:3px 8px; color:var(--text-faint);" onclick="reportExploreItem('${esc(b.id)}')">⚑ ${currentLang==='zh'?'檢舉':'Report'}</button></div>` : ''}
         <div class="modal-btn-row">
           <button class="btn btn-ghost modal-btn-close" onclick="closeModal()">${t('btn_close')}</button>
           <button class="btn btn-primary modal-btn-focus" onclick="closeModal(); flyToBottleRegion('${esc(b.id)}');">
@@ -3510,7 +3559,7 @@ async function loadPublicCellar(key, sharedShelf, sharedBottleId) {
 function exitVisitorMode() {
   isVisitorMode = false;
   visitorCellarData = null;
-  history.replaceState({}, '', location.pathname);
+  history.replaceState(history.state, '', location.pathname);
   refreshCellar().then(renderHome);
 }
 
@@ -3562,6 +3611,7 @@ function onImageSelected(file) {
 function openCropModal() {
   const modal = document.getElementById('crop-modal');
   modal.style.display = 'flex';
+  ensureBackEntry();
   cropScale = 1.0;
   cropTranslateX = 0;
   cropTranslateY = 0;
@@ -3658,27 +3708,38 @@ function visibleCropArea(img) {
   return w >= 100 && h >= 100 ? { x, y, w, h } : null;
 }
 
-async function confirmCropAndScan(isFullImage = false) {
+let scanRun = null;    // 最近一次辨識：{ ctl, cancelled }
+const scanRuns = new Set(); // 所有仍在進行的辨識
+let failedScan = null; // 可直接重試的相片
+let scanScreen = null; // 重畫目前的辨識畫面 (切換語言用)
+
+function confirmCropAndScan(isFullImage = false) {
   const cropImg = document.getElementById('cropTargetImage');
   const area = isFullImage ? null : visibleCropArea(cropImg); // 必須在關閉裁切畫面前量度
+  let dataUrl = cropImg.src;
+  if (area) {
+    const canvas = document.createElement('canvas');
+    canvas.width = area.w;
+    canvas.height = area.h;
+    canvas.getContext('2d').drawImage(cropImg, area.x, area.y, area.w, area.h, 0, 0, area.w, area.h);
+    dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+  }
   closeCropModal();
+  return runScan(dataUrl);
+}
+
+// 用戶可在等候時去其他頁面：完成後只在仍停留於辨識畫面時才跳轉，否則以提示通知
+async function runScan(dataUrl) {
+  const run = scanRun = { ctl: new AbortController(), cancelled: false };
+  scanRuns.add(run);
+  const watching = () => navKey === 'scan' && scanRun === run;
+  const zh = currentLang === 'zh';
+  failedScan = null;
   showScanLoading();
 
   try {
-    let dataUrl;
-    if (!area) {
-      dataUrl = cropImg.src;
-    } else {
-      const canvas = document.createElement('canvas');
-      canvas.width = area.w;
-      canvas.height = area.h;
-      canvas.getContext('2d').drawImage(cropImg, area.x, area.y, area.w, area.h, 0, 0, area.w, area.h);
-      dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-    }
-
-    const b64Data = dataUrl.split(',')[1];
-
-    const result = await identifyBottle(b64Data, 'image/jpeg');
+    const result = await identifyBottle(dataUrl.split(',')[1], 'image/jpeg', run.ctl);
+    if (run.cancelled) return;
     if (result && result.vm) {
       result.vm = calibrateValueMap(result.vm, result.category, result.name);
     }
@@ -3704,30 +3765,41 @@ async function confirmCropAndScan(isFullImage = false) {
     window.cellar.unshift(bottle);
     await saveBottleToDB(bottle);
     sendDemandSignal('scan', bottle);
-    // 關閉擾人的首次掃描註冊彈窗，直接進入酒款詳情
-    renderBottleDetail(bottle.id);
-
+    if (watching()) { renderBottleDetail(bottle.id); return; }
+    showToast((zh ? '✓ 辨識完成，已放入酒窖：' : '✓ Added to your cellar: ') + bottleName(bottle));
+    if (navKey === 'cellar' && !modalContainer.firstElementChild) renderCellar();
   } catch(err) {
-    if (err && err.code === 'QUOTA_EXCEEDED') { showQuotaExhausted(err.data); return; }
-    showError(err?.message || (currentLang === 'zh' ? '辨識失敗，請確保酒標清晰後重試。' : 'Recognition failed. Please try again.'));
-  }
+    if (run.cancelled) return;
+    const quota = err && err.code === 'QUOTA_EXCEEDED';
+    const msg = err?.message || (zh ? '辨識失敗，請確保酒標清晰後重試。' : 'Recognition failed. Please try again.');
+    if (!quota && !SCAN_NO_RETRY.includes(err?.code)) failedScan = dataUrl;
+    if (!watching()) {
+      showToast((zh ? '辨識失敗：' : 'Scan failed: ') + msg);
+      if (navKey === 'home' && !modalContainer.firstElementChild) renderHome(); // 顯示重試按鈕
+    } else if (quota) showQuotaExhausted(err.data);
+    else showScanError(msg);
+  } finally { scanRuns.delete(run); if (scanRun === run) scanRun = null; }
+}
+// 用同一張相片再試也不會成功的錯誤
+const SCAN_NO_RETRY = ['NOT_ALCOHOL', 'BAD_IMAGE_SIZE', 'PAYLOAD_TOO_LARGE', 'TEMP_BLOCKED', 'BANNED'];
+function cancelScan(run) {
+  if (run) { run.cancelled = true; run.ctl.abort(); }
 }
 
-async function identifyBottle(image, mediaType) {
+async function identifyBottle(image, mediaType, ctl) {
   // 設上限等候時間，避免上游無回應時畫面一直轉圈
-  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
-  const timer = ctl ? setTimeout(() => ctl.abort(), 90000) : null;
+  const timer = setTimeout(() => ctl.abort(), 90000);
   let res;
   try {
     res = await apiFetch('/api/scan', {
       method: 'POST',
       body: JSON.stringify({ image, mediaType, lang: currentLang }),
-      ...(ctl ? { signal: ctl.signal } : {})
+      signal: ctl.signal
     });
   } catch (e) {
     const code = e && e.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_ERROR';
     const er = new Error(apiErrorMessage(code)); er.code = code; throw er;
-  } finally { if (timer) clearTimeout(timer); }
+  } finally { clearTimeout(timer); }
   let data = {};
   try { data = await res.json(); } catch {}
   if (!res.ok) { const e = new Error(apiErrorMessage(data.error, data) || `AI API Error (${res.status})`); e.code = data.error; e.data = data; throw e; }
@@ -3739,17 +3811,29 @@ async function identifyBottle(image, mediaType) {
   return data || {};
 }
 
+function enterScanScreen(redraw) {
+  enterView('scan');
+  window._detailId = null;
+  currentView = 'scan';
+  setActiveNav('nav-home');
+  scanScreen = redraw;
+}
 function showScanLoading() {
+  enterScanScreen(showScanLoading);
+  const zh = currentLang === 'zh';
   main.innerHTML = `
     <div class="loading-view">
       <div class="loading-ring"></div>
       <h2 style="font-family:var(--serif); font-size:22px;">${t('analyzing_title')}</h2>
       <p style="color:var(--text-muted); font-size:14px; margin-top:10px;">${t('analyzing_desc')}</p>
+      <p style="color:var(--text-faint); font-size:13px; margin:18px 0 22px;">${zh ? '您可先瀏覽其他頁面，完成後會通知您。' : 'Feel free to browse; we will let you know when it is done.'}</p>
+      <button class="btn btn-ghost" onclick="cancelScan(scanRun); goBack()">${t('btn_cancel')}</button>
     </div>
   `;
 }
 
 function showQuotaExhausted(data) {
+  enterScanScreen(() => showQuotaExhausted(data));
   const zh = currentLang === 'zh';
   const tier = (data && data.tier) || 'guest';
   const limit = (data && data.limit) || '';
@@ -3772,13 +3856,17 @@ function showQuotaExhausted(data) {
     </div>`;
 }
 
-function showError(msg) {
+function showScanError(msg) {
+  enterScanScreen(() => showScanError(msg));
+  const zh = currentLang === 'zh';
   main.innerHTML = `
     <div class="loading-view">
       <div style="font-size:48px; margin-bottom:16px;">⚠️</div>
-      <h2 style="font-family:var(--serif); font-size:22px;">${currentLang==='zh'?'出現問題':'Something went wrong'}</h2>
+      <h2 style="font-family:var(--serif); font-size:22px;">${zh ? '未能完成辨識' : 'Scan not completed'}</h2>
       <p style="color:var(--text-muted); font-size:14px; margin:12px 20px 24px;">${esc(msg)}</p>
-      <button class="btn btn-primary" onclick="goHome()">${currentLang==='zh'?'返回首頁':'Back to Home'}</button>
+      ${failedScan ? `<button class="btn btn-primary" style="min-width:210px;" onclick="runScan(failedScan)">${zh ? '用同一張相片重試' : 'Retry this photo'}</button>` : ''}
+      <button class="btn btn-ghost" style="margin-top:10px; min-width:210px;" onclick="openCropModal()">${zh ? '重新對準相片' : 'Reframe the photo'}</button>
+      <button class="btn btn-ghost" style="margin-top:10px; min-width:210px; border-color:transparent;" onclick="goBack()">${zh ? '返回' : 'Back'}</button>
     </div>
   `;
 }
@@ -3789,7 +3877,7 @@ async function toggleFavorite(id, rerender = false) {
   if (!b) return;
   b.isFavorite = !b.isFavorite;
   await saveBottleToDB(b);
-  if (rerender) renderBottleDetail(id);
+  if (rerender) refreshDetail(id);
   else if (currentView === 'cellar') renderCellar();
   else renderHome();
 }
@@ -3801,8 +3889,7 @@ async function deleteBottle(id) {
   if (idx < 0) return;
   window.cellar.splice(idx, 1);
   await deleteBottleFromDB(id);
-  if (currentView === 'cellar') renderCellar();
-  else renderHome();
+  goBack();
 }
 
 // 4. 設定與備份：不整一大格講濕碎功能，查看教學改為安裝教學，四個字唔做掣放係關閉上面
@@ -3938,10 +4025,10 @@ function renderSettings() {
         ${tabHeaderHTML}
         <div style="background:linear-gradient(180deg, var(--surface-2) 0%, #161810 100%); border:1px solid var(--gold-dim); border-radius:12px; padding:14px; margin-bottom:12px;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-            <div style="font-size:11px; font-family:var(--mono); color:var(--gold); font-weight:700;">
+            <div style="font-size:12px; font-family:var(--mono); color:var(--gold); font-weight:700;">
               ✓ ${currentLang === 'zh' ? '已綁定電郵' : 'Bound Email'}
             </div>
-            <span style="font-size:10.5px; background:rgba(34,197,94,0.15); color:var(--green-ok); border:1px solid rgba(34,197,94,0.3); padding:1px 7px; border-radius:999px;">
+            <span style="font-size:12px; background:rgba(34,197,94,0.15); color:var(--green-ok); border:1px solid rgba(34,197,94,0.3); padding:1px 7px; border-radius:999px;">
               ● ${currentLang === 'zh' ? '同步中' : 'Synced'}
             </span>
           </div>
@@ -3957,12 +4044,12 @@ function renderSettings() {
           <div style="font-size:12.5px; font-weight:700; color:var(--gold); margin-bottom:10px;">
             ✏️ ${currentLang === 'zh' ? '修改個人檔案' : 'Edit Profile'}
           </div>
-          <div style="font-size:11.5px; font-weight:600; color:var(--text); margin-bottom:4px;">
+          <div style="font-size:12px; font-weight:600; color:var(--text); margin-bottom:4px;">
             ${currentLang === 'zh' ? '姓名 / 暱稱' : 'Name'} <span style="color:#EF4444;">*</span>
           </div>
           <input type="text" id="edit-profile-name" class="text-input" style="margin-top:0; padding:9px 12px; font-size:13.5px; margin-bottom:10px;" value="${esc(profileName)}" placeholder="${currentLang === 'zh' ? '輸入稱呼' : 'Enter name'}">
 
-          <div style="font-size:11.5px; font-weight:600; color:var(--text); margin-bottom:4px;">
+          <div style="font-size:12px; font-weight:600; color:var(--text); margin-bottom:4px;">
             ${currentLang === 'zh' ? '性別' : 'Gender'}
           </div>
           <select id="edit-profile-gender" class="text-input" style="margin-top:0; padding:8px 10px; font-size:13px; margin-bottom:10px;">
@@ -3971,11 +4058,11 @@ function renderSettings() {
             <option value="female" ${gender==='female'?'selected':''}>${currentLang==='zh'?'女':'Female'}</option>
           </select>
 
-          <div style="font-size:11.5px; font-weight:600; color:var(--text); margin-bottom:4px;">
+          <div style="font-size:12px; font-weight:600; color:var(--text); margin-bottom:4px;">
             ${currentLang === 'zh' ? '生日' : 'Birthday'}
           </div>
           <input type="date" id="edit-profile-birthday" max="${adultMaxDate()}" class="text-input" style="margin-top:0; padding:9px 12px; font-size:13px; text-align:left;" value="${esc(birthday)}" ${birthday ? 'disabled' : ''}>
-          <div style="font-size:11px; color:var(--text-faint); margin-top:4px; line-height:1.5;">
+          <div style="font-size:12px; color:var(--text-faint); margin-top:4px; line-height:1.5;">
             ${birthday
               ? (currentLang === 'zh' ? '🔒 生日設定後不可更改。如需更正，請聯絡我們。' : '🔒 Birthday is locked once set. Contact us to correct it.')
               : (currentLang === 'zh' ? '填寫生日（需年滿 18 歲）可解鎖公開發布及壽星禮遇。只可設定一次。' : 'Set your birthday (18+) to publish and get birthday perks. One-time only.')}
@@ -4010,10 +4097,10 @@ function renderSettings() {
           <div style="font-size:12px; font-weight:700; color:#EF4444; margin-bottom:6px;">
             ⚠️ ${currentLang === 'zh' ? '永久註銷帳號' : 'Delete Account'}
           </div>
-          <div style="font-size:11.5px; color:var(--text-faint); line-height:1.4; margin-bottom:10px;">
+          <div style="font-size:12px; color:var(--text-faint); line-height:1.4; margin-bottom:10px;">
             ${currentLang === 'zh' ? '若需永久離開，勾選後可刪除 Email、個人檔案、所有藏酒手記與探索池記錄（無法回復）。' : 'Tick below to permanently erase your email, profile, all cellar bottles and explore records (irreversible).'}
           </div>
-          <label style="display:flex; align-items:flex-start; gap:8px; font-size:11.5px; color:#FCA5A5; cursor:pointer; line-height:1.4; margin-bottom:10px;">
+          <label style="display:flex; align-items:flex-start; gap:8px; font-size:12px; color:#FCA5A5; cursor:pointer; line-height:1.4; margin-bottom:10px;">
             <input type="checkbox" id="delete-account-confirm-check" style="margin-top:2px; accent-color:#EF4444;" onchange="toggleDeleteAccountButton(this.checked)">
             <span>${currentLang === 'zh' ? '確認永久註銷並清空所有資料' : 'Confirm permanent account deletion'}</span>
           </label>
@@ -4043,7 +4130,7 @@ function renderSettings() {
 
 
 
-          <div style="font-size:11.5px; font-family:var(--mono); color:var(--text-faint); margin-bottom:4px;">
+          <div style="font-size:12px; font-family:var(--mono); color:var(--text-faint); margin-bottom:4px;">
             ${currentLang === 'zh' ? '電郵地址 (Email)' : 'Email Address'}
           </div>
           <input type="email" id="auth-email" class="text-input" style="margin-top:0; padding:11px 12px; font-size:14.5px;" value="${esc(authFlowState.email)}" placeholder="${currentLang === 'zh' ? '輸入您的電郵 (例如 user@gmail.com)' : 'Enter email (e.g. user@gmail.com)'}">
@@ -4066,7 +4153,7 @@ function renderSettings() {
             <div style="font-size:14px; font-weight:700; color:var(--gold);">
               📝 ${currentLang === 'zh' ? '填寫註冊資料' : 'Register Profile'}
             </div>
-            <span style="font-size:11px; color:var(--gold-dim); font-family:var(--mono);">
+            <span style="font-size:12px; color:var(--gold-dim); font-family:var(--mono);">
               STEP 2/2
             </span>
           </div>
@@ -4078,7 +4165,7 @@ function renderSettings() {
               ${currentLang === 'zh' ? '姓名' : 'Name'} <span style="color:#EF4444; font-weight:700;">*</span>
             </div>
             <input type="text" id="reg-name" class="text-input" style="margin-top:0; padding:9px 12px; font-size:13.5px;" value="${esc(authFlowState.name)}" placeholder="${currentLang === 'zh' ? '請輸入姓名' : 'Enter name'}" oninput="clearNameFieldError()">
-            <div id="reg-name-error" style="display:none; font-size:11.5px; color:#EF4444; margin-top:4px; font-weight:600;">
+            <div id="reg-name-error" style="display:none; font-size:12px; color:#EF4444; margin-top:4px; font-weight:600;">
               ⚠️ ${currentLang === 'zh' ? '請填寫姓名以完成註冊' : 'Please enter your name'}
             </div>
           </div>
@@ -4128,10 +4215,10 @@ function renderSettings() {
             ${currentLang === 'zh' ? '確認登入並載入酒窖' : 'Verify & Load Cellar'}
           </button>
           <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px;">
-            <button id="btn-login-resend" class="btn btn-ghost btn-sm" style="font-size:11.5px; padding:4px 10px;" onclick="resendLoginOtp()">
+            <button id="btn-login-resend" class="btn btn-ghost btn-sm" style="font-size:12px; padding:4px 10px;" onclick="resendLoginOtp()">
               ${currentLang === 'zh' ? '重新發送驗證碼' : 'Resend Code'}
             </button>
-            <button class="btn btn-ghost btn-sm" style="font-size:11.5px; padding:4px 10px; border-color:transparent; color:var(--text-faint);" onclick="backToEmailStep()">
+            <button class="btn btn-ghost btn-sm" style="font-size:12px; padding:4px 10px; border-color:transparent; color:var(--text-faint);" onclick="backToEmailStep()">
               ${currentLang === 'zh' ? '返回修改電郵' : 'Change Email'}
             </button>
           </div>
@@ -4515,6 +4602,7 @@ async function restoreCellarToLocal(cellarData, syncKey, name, deleted) {
 }
 
 async function clearLocalCellar() {
+  scanRuns.forEach(cancelScan); // 進行中的辨識不可寫入登出後的酒窖
   try {
     const db = await openDB(DB_NAME);
     const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -4656,7 +4744,7 @@ function onBottleGone(id) {
   if (String(window._detailId) === String(id)) {
     if (document.querySelector('.modal-overlay')) closeModal();
     window._detailId = null;
-    renderCellar();
+    goBack();
   }
 }
 
@@ -4705,7 +4793,7 @@ async function togglePublishSession(bottleId, sessionId) {
     await saveBottleToDB(b);
     showToast(currentLang==='zh'?'✓ 已收回該筆公開品飲手記':'✓ Withdrawn from Community Feed');
   }
-  renderBottleDetail(bottleId);
+  refreshDetail(bottleId);
 }
 
 
@@ -4809,7 +4897,7 @@ function maybeShowOnboarding() {
           <p style="font-size:13.5px; color:var(--text-muted); line-height:1.6; margin-bottom:16px;">${zh ? 'BottleSense 與酒類相關，只供年滿 18 歲（及符合所在地法定飲酒年齡）人士使用。您是否已年滿 18 歲？' : 'BottleSense is about alcoholic drinks and is for adults aged 18+ (and of legal drinking age where you live). Are you 18 or older?'}</p>
           <button class="btn btn-primary btn-block" onclick="confirmAge(true)">${zh ? '我已年滿 18 歲' : 'I am 18 or older'}</button>
           <button class="btn btn-ghost btn-block" style="margin-top:8px;" onclick="confirmAge(false)">${zh ? '我未滿 18 歲' : 'I am under 18'}</button>
-          <p style="font-size:11px; color:var(--text-faint); margin-top:12px;">${zh ? '請適量飲酒，飲酒不駕駛。' : 'Please drink responsibly.'}</p>
+          <p style="font-size:12px; color:var(--text-faint); margin-top:12px;">${zh ? '請適量飲酒，飲酒不駕駛。' : 'Please drink responsibly.'}</p>
         </div>
       </div>`;
     return;
@@ -4820,7 +4908,7 @@ function maybeShowOnboarding() {
       <div class="modal-card" role="dialog" aria-modal="true" style="max-width:360px; text-align:left;">
         <h2 style="font-family:var(--serif); color:var(--gold); font-size:20px; text-align:center; margin-bottom:14px;">${zh ? '歡迎使用 BottleSense' : 'Welcome to BottleSense'}</h2>
         <div class="onb-step"><span>📷</span><div><strong>${zh ? '拍攝酒標，AI 即時鑑識' : 'Snap a label'}</strong><br>${zh ? '自動填寫酒款、產區與價值評分。' : 'AI fills in the bottle details and value profile.'}</div></div>
-        <div class="onb-step"><span>🗂️</span><div><strong>${zh ? '以電子酒窖典藏您的酒' : 'Four spaces'}</strong><br>${zh ? '未開、已飲、飲盡、珍藏、饋贈與願望六處空間。可在酒款頁隨時移動。' : 'Unopened, Opened, Finished, Wishlist.'}</div></div>
+        <div class="onb-step"><span>🗂️</span><div><strong>${zh ? '以電子酒窖典藏您的酒' : 'Six spaces'}</strong><br>${zh ? '未開、已開、飲盡、珍藏、饋贈與願望六處空間。可在酒款頁隨時移動。' : 'Sealed, Opened, Finished, Treasured, Gifted and Wishlist. Move bottles any time.'}</div></div>
         <div class="onb-step"><span>🌍</span><div><strong>${zh ? '探索酒友分享' : 'Explore'}</strong><br>${zh ? '在世界地圖上看看其他人在哪裡品嚐什麼酒。' : 'See what others are drinking around the world.'}</div></div>
         <div class="onb-step"><span>🎁</span><div><strong>${zh ? '登入有額外禮遇' : 'Perks when you sign in'}</strong><br>${zh ? '跨裝置同步、壽星送辨識額度、邀請朋友雙方有獎。' : 'Sync devices, birthday bonus, invite friends for rewards.'}</div></div>
         <button class="btn btn-primary btn-block" style="margin-top:14px;" onclick="try{localStorage.setItem('bottlesense_onboarded','1')}catch(e){}; closeModal();">${zh ? '開始使用' : 'Get started'}</button>
@@ -4945,7 +5033,7 @@ function prefsCardHTML() {
         <div style="background:var(--surface-2); border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin-top:12px; margin-bottom:12px;">
           <label style="display:flex; align-items:flex-start; gap:8px; font-size:12.5px; color:var(--text); line-height:1.45; cursor:pointer;">
             <input type="checkbox" ${offersEnabled() ? 'checked' : ''} onchange="toggleOffers(this.checked)" style="margin-top:2px; accent-color:#D4AF37;">
-            <span>🛒 ${currentLang === 'zh' ? '顯示購買建議（贊助）並提供匿名需求統計' : 'Show purchase suggestions (sponsored) & anonymous demand stats'}<br><span style="color:var(--text-faint); font-size:11px;">${currentLang === 'zh' ? '只用酒款資料配對，不含您的身份。' : 'Matched on bottle info only; no identity is sent.'}</span></span>
+            <span>🛒 ${currentLang === 'zh' ? '顯示購買建議（贊助）並提供匿名需求統計' : 'Show purchase suggestions (sponsored) & anonymous demand stats'}<br><span style="color:var(--text-faint); font-size:12px;">${currentLang === 'zh' ? '只用酒款資料配對，不含您的身份。' : 'Matched on bottle info only; no identity is sent.'}</span></span>
           </label>
           <div style="display:flex; gap:8px; margin-top:10px;">
             <button class="btn btn-ghost btn-sm" style="flex:1; font-size:12px;" onclick="exportCellarCSV()">⬇️ ${currentLang === 'zh' ? '匯出 CSV' : 'Export CSV'}</button>
@@ -4988,7 +5076,7 @@ function creditsCardHTML() {
       </div>
       <div style="border-top:1px solid var(--line); margin-top:12px; padding-top:10px;">
         <div style="font-size:12.5px; font-weight:700; color:var(--gold); margin-bottom:4px;">🤝 ${zh ? '邀請朋友，雙方有獎' : 'Invite friends'}</div>
-        <div style="font-size:11.5px; color:var(--text-faint); line-height:1.5; margin-bottom:8px;">
+        <div style="font-size:12px; color:var(--text-faint); line-height:1.5; margin-bottom:8px;">
           ${zh ? `朋友使用您的連結註冊、完成首次辨識並滿 3 日，雙方各得 10 次額度（每月上限 10 位）。已成功邀請 ${me.refCount || 0} 位。` : `Friends who join via your link, scan once and stay 3 days: you both get 10 scans. Invited: ${me.refCount || 0}.`}
         </div>
         <button class="btn btn-ghost btn-sm btn-block" style="font-size:12px;" onclick="shareInvite()">📨 ${zh ? '分享邀請連結' : 'Share invite link'}</button>

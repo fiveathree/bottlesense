@@ -1,4 +1,4 @@
-// 執行：node --test tests/   (無需安裝套件)
+// 執行：node --test tests/app.test.mjs   (無需安裝套件)
 // 把 app.js / db.js 載入模擬瀏覽器環境，檢查曾經出錯的行為。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,16 +16,25 @@ function boot() {
     querySelector: () => null, querySelectorAll: () => []
   });
   const store = new Map();
+  // 簡化的瀏覽器歷史：back() 會同步觸發 popstate；退到盡頭記為離開 App
+  const on = {}, stack = [null]; let at = 0;
+  const hist = {
+    left: false, get state() { return stack[at]; }, get depth() { return at; },
+    replaceState(s) { stack[at] = structuredClone(s); },
+    pushState(s) { stack.length = ++at; stack[at] = structuredClone(s); },
+    back() { if (!at) { hist.left = true; return; } at--; on.popstate({ state: stack[at] }); }
+  };
   const ctx = {
     console: { ...console, warn() {} }, URL, URLSearchParams, TextEncoder, crypto, AbortController, clearTimeout,
     setTimeout: (f, ms) => { const h = setTimeout(f, ms); h.unref?.(); return h; },
     localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k), clear: () => store.clear() },
     MutationObserver: class { observe() {} },
-    navigator: { onLine: true }, location: { protocol: 'http:', search: '', origin: 'http://x', pathname: '/' }, history: { replaceState() {} },
-    addEventListener() {}, scrollTo() {}, scrollX: 0, scrollY: 0,
-    document: Object.assign(el(), { documentElement: el(), body: el(), getElementById: id => (els[id] ??= el()), createElement: el })
+    navigator: { onLine: true }, location: { protocol: 'http:', search: '', origin: 'http://x', pathname: '/' }, history: hist, structuredClone, queueMicrotask,
+    addEventListener: (k, f) => { on[k] = f; }, scrollTo(x, y) { ctx.scrollY = y; }, scrollX: 0, scrollY: 0,
+    document: Object.assign(el(), { documentElement: el(), body: el(), getElementById: id => id === 'dlg-overlay' ? null : (els[id] ??= el()), createElement: el })
   };
   ctx.window = ctx;
+  ctx.document.getElementById('crop-modal').style.display = 'none';
   vm.createContext(ctx);
   vm.runInContext(read('db.js'), ctx);
   vm.runInContext(read('app.js'), ctx);
@@ -33,6 +42,7 @@ function boot() {
   ctx.showToast = m => t.toasts.push(m);
   ctx.askConfirm = async m => { t.asks.push(m); return t.answers.length ? t.answers.shift() : true; };
   ctx.saveBottleToDB = async () => { t.saved++; return true; };
+  t.real = { renderBottleDetail: ctx.renderBottleDetail, renderHome: ctx.renderHome };
   for (const f of ['renderBottleDetail', 'renderExplore', 'renderSettings', 'renderHome', 'openMemoryCard', 'refreshMe', 'updateHeaderGreeting', 'openSettings']) ctx[f] = () => {};
   t.reply = (status, body = {}) => { ctx.fetch = async () => new Response(JSON.stringify(body), { status }); };
   t.offline = () => { ctx.fetch = async () => { throw new TypeError('Failed to fetch'); }; };
@@ -226,4 +236,101 @@ test('刪筆記：不會搬走已饋贈的酒；刪除「飲盡」紀錄會還�
     await t.ctx.deleteSession('b1', 't2');
     assert.equal(b.status, want);
   }
+});
+
+/* ---- 8. 頁面歷史 ---- */
+const tick = () => new Promise(r => setTimeout(r, 5));
+function pages() {
+  const t = boot(); Object.assign(t.ctx, t.real); t.bottle({ status: 'unopened' });
+  t.ctx.loadOffersInto = t.ctx.refreshQuota = () => {};
+  t.key = () => vm.runInContext('navKey', t.ctx);
+  t.ctx.modalContainer = vm.runInContext('modalContainer', t.ctx);
+  return t;
+}
+test('頁面：開酒款由頁頂開始，返回時還原酒窖位置，再退回首頁', async () => {
+  const t = pages();
+  t.ctx.renderHome(); await tick();
+  t.ctx.renderCellar(); await tick(); t.ctx.scrollY = 640;
+  t.ctx.renderBottleDetail('b1'); await tick();
+  assert.equal(t.ctx.scrollY, 0);
+  t.ctx.history.back(); await tick();
+  assert.deepEqual([t.key(), t.ctx.scrollY], ['cellar', 640]);
+  t.ctx.history.back(); await tick();
+  assert.equal(t.key(), 'home');
+});
+test('頁面：同一頁重畫保留位置，不增加歷史', async () => {
+  const t = pages();
+  t.ctx.renderCellar(); t.ctx.renderBottleDetail('b1'); await tick(); t.ctx.scrollY = 300;
+  t.ctx.refreshDetail('b1'); await tick();
+  assert.deepEqual([t.ctx.scrollY, t.ctx.history.depth], [300, 1]);
+});
+test('頁面：儲存完成時用戶已離開，不可拉回詳情頁', async () => {
+  const t = pages();
+  t.ctx.renderBottleDetail('b1'); t.ctx.renderCellar(); await tick();
+  t.ctx.refreshDetail('b1');
+  assert.equal(t.key(), 'cellar');
+});
+test('返回鍵：先關閉彈窗並留在原頁；載入中的彈窗不會被關閉', async () => {
+  const t = pages(); let closed = 0; t.ctx.closeModal = () => { closed++; t.ctx.modalContainer.firstElementChild = null; };
+  t.ctx.renderHome(); t.ctx.renderCellar();
+  t.ctx.modalContainer.firstElementChild = { hasAttribute: () => false };
+  t.ctx.history.back(); assert.deepEqual([closed, t.key()], [0, 'cellar']);
+  t.ctx.modalContainer.firstElementChild = { hasAttribute: () => true };
+  t.ctx.history.back(); assert.deepEqual([closed, t.key()], [1, 'cellar']);
+  t.ctx.history.back(); assert.equal(t.key(), 'home');
+});
+test('返回鍵：首頁開過彈窗後，按一次就離開，不會空按', async () => {
+  const t = pages(); t.ctx.renderHome(); t.ctx.ensureBackEntry();
+  assert.equal(t.ctx.history.depth, 1);
+  t.ctx.history.back();
+  assert.equal(t.ctx.history.left, true);
+});
+
+/* ---- 9. 辨識流程 ---- */
+function scanning() {
+  const t = pages(); let finish;
+  t.ctx.fetch = (u, o) => String(u).endsWith('/api/scan') ? new Promise((res, rej) => { finish = (st, b) => res(new Response(JSON.stringify(b), { status: st })); o.signal.addEventListener('abort', () => rej(Object.assign(new Error('x'), { name: 'AbortError' }))); }) : Promise.resolve(new Response('{}'));
+  t.ctx.sendDemandSignal = () => {};
+  t.ctx.renderHome();
+  t.job = t.ctx.runScan('data:image/jpeg;base64,AAAA');
+  t.finish = async (st, b) => { finish(st, b); await t.job; };
+  t.failed = () => vm.runInContext('failedScan', t.ctx);
+  return t;
+}
+test('辨識：留在畫面等候會進入詳情，返回時不會回到等候畫面', async () => {
+  const t = scanning(); assert.equal(t.key(), 'scan');
+  await t.finish(200, { name: 'New' });
+  assert.match(t.key(), /^detail:/);
+  t.ctx.history.back(); assert.equal(t.key(), 'home');
+});
+test('辨識：離開後在背景完成，只提示並加入酒窖', async () => {
+  const t = scanning(); t.ctx.renderCellar();
+  await t.finish(200, { name: 'New' });
+  assert.equal(t.key(), 'cellar');
+  assert.equal(t.ctx.cellar.length, 2);
+  assert.ok(t.toasts.some(m => /辨識完成.*New/.test(m)));
+});
+test('辨識：取消後不會加入酒窖或顯示錯誤', async () => {
+  const t = scanning(); vm.runInContext('cancelScan(scanRun); goBack()', t.ctx); await t.job;
+  assert.deepEqual([t.key(), t.ctx.cellar.length, t.toasts.length], ['home', 1, 0]);
+});
+test('辨識：登出會取消進行中的辨識', async () => {
+  const t = scanning(); t.ctx.openDB = async () => { throw new Error('x'); };
+  await t.ctx.clearLocalCellar(); await t.job;
+  assert.equal(t.ctx.cellar.length, 1);
+});
+test('辨識：伺服器繁忙可用同一張相重試；非酒類相片不可', async () => {
+  let t = scanning(); await t.finish(503, { error: 'AI_BUSY' });
+  assert.equal(t.failed(), 'data:image/jpeg;base64,AAAA'); assert.equal(t.key(), 'scan');
+  t = scanning(); await t.finish(400, { error: 'NOT_ALCOHOL' });
+  assert.equal(t.failed(), null);
+});
+
+/* ---- 10. 處理建議 ---- */
+test('建議：按狀態顯示下一步，已完成的酒不顯示', () => {
+  const t = boot(); const has = (status, key) => t.ctx.verdictActionHTML({ id: 'b1', status }, key);
+  assert.match(has('unopened', 'keep'), /移至珍藏/); assert.match(has('kept', 'drink'), /記錄這次品鑑/);
+  assert.match(has('opened', 'open'), /約朋友共飲/); assert.match(has('kept', 'gift'), /標示為已饋贈/);
+  for (const s of ['finished', 'gifted', 'wishlist']) assert.equal(has(s, 'drink'), '');
+  assert.equal(has('kept', 'keep'), '');
 });
