@@ -1894,10 +1894,13 @@ async function saveEditedBottle(id) {
   if (!b) return;
 
   b.identification.name = document.getElementById('edit-name').value.trim();
-  b.tags.category = document.getElementById('edit-category').value.trim();
-  b.tags.vintage = document.getElementById('edit-vintage').value.trim();
-  b.tags.country = document.getElementById('edit-country').value.trim();
-  b.tags.region = document.getElementById('edit-region').value.trim();
+  const shown = { category: bottleCategory(b), vintage: bottleVintage(b), country: bottleCountry(b), region: bottleRegion(b) };
+  for (const k in shown) {
+    const v = document.getElementById('edit-' + k).value.trim();
+    if (v === shown[k]) continue; // 未改動：不要把「無年份」等顯示用字寫入資料
+    b.identification[k] = b.tags[k] = v; // 顯示時以 identification 優先，兩邊要一致
+    delete b.identification[k + '_en'];
+  }
 
   await saveBottleToDB(b);
   closeModal();
@@ -2069,13 +2072,15 @@ function clearSessionPhoto() {
   const pb = document.getElementById('sess-photo-btns'); if (pb) pb.style.display = '';
 }
 
-// 以時間最新的一筆紀錄，同步酒的狀態與個人評分
-function syncBottleFromTastings(b) {
-  const list = (b.tastings || []).slice().sort((p, q) => String(p.dateStr || '').localeCompare(String(q.dateStr || '')));
-  const last = list[list.length - 1];
+function latestTasting(b) {
+  return (b.tastings || []).slice().sort((p, q) => String(p.dateStr || '').localeCompare(String(q.dateStr || ''))).pop();
+}
+// 以時間最新的一筆紀錄同步個人評分；用戶可能已自行搬去珍藏／饋贈，所以只在 setStatus 時才改狀態
+function syncBottleFromTastings(b, setStatus) {
+  const last = latestTasting(b);
   if (!last) return;
   b.personalRating = last.rating || b.personalRating;
-  if (last.st) b.status = last.st === 'finished' ? 'finished' : 'opened';
+  if (setStatus && last.st) b.status = last.st === 'finished' ? 'finished' : 'opened';
 }
 async function deleteSession(bottleId, sessionId) {
   if (blockIfVisitor()) return;
@@ -2085,9 +2090,10 @@ async function deleteSession(bottleId, sessionId) {
   const zh = currentLang === 'zh';
   const ok = await askConfirm(zh ? '刪除這筆品鑑紀錄？\n刪除後無法復原。' : 'Delete this tasting log?\nThis cannot be undone.', { danger: true, ok: zh ? '刪除' : 'Delete', title: zh ? '刪除紀錄' : 'Delete log' });
   if (!ok) return;
-  if (x.isPublic) { try { await unpublishFromCommunityPool(bottleId, sessionId); } catch (e) {} }
+  if (x.isPublic && !(await unpublishFromCommunityPool(bottleId, sessionId))) return;
+  const setStatus = latestTasting(b) === x && b.status === x.st;
   b.tastings = b.tastings.filter(q => String(q.id) !== String(sessionId));
-  syncBottleFromTastings(b);
+  syncBottleFromTastings(b, setStatus);
   await saveBottleToDB(b);
   renderBottleDetail(bottleId);
   showToast(zh ? '✓ 已刪除紀錄' : '✓ Log deleted');
@@ -2121,7 +2127,8 @@ async function saveNewSession(bottleId) {
     if (old.isPublic) newSession.isPublic = old.isPublic;
     Object.keys(old).forEach(k => { if (!(k in newSession) && k !== 'photo') newSession[k] = old[k]; });
     b.tastings[b.tastings.indexOf(old)] = newSession;
-    syncBottleFromTastings(b);
+    const oldSt = old.st || (b.status === 'finished' ? 'finished' : 'opened'); // 同編輯畫面的預設值一致
+    syncBottleFromTastings(b, newSession.st !== oldSt && latestTasting(b) === newSession);
     await saveBottleToDB(b);
     closeModal();
     renderBottleDetail(bottleId);
@@ -2186,23 +2193,33 @@ async function getMyShareId() {
 }
 
 async function unpublishFromCommunityPool(bottleId, sessionId) {
-  const ids = [exploreItemId(bottleId, sessionId), String(bottleId)];
+  return retractExploreItems([exploreItemId(bottleId, sessionId), String(bottleId)]);
+}
+// 回傳是否成功；失敗時顯示原因，呼叫者不可當作已收回
+async function retractExploreItems(ids) {
+  let msg = '';
   try {
-    await apiFetch('/api/explore/delete', {
+    const res = await apiFetch('/api/explore/delete', {
       method: 'POST',
       body: JSON.stringify({ ids, syncKey: getOrCreateSyncKey() })
     });
-  } catch(e) {}
+    if (res.ok) return true;
+    const d = await res.json().catch(() => ({}));
+    msg = apiErrorMessage(d.error, d);
+  } catch (e) { msg = apiErrorMessage('NETWORK_ERROR'); }
+  showToast((currentLang === 'zh' ? '未能收回公開分享。' : 'Could not remove the public share. ') + msg);
+  return false;
 }
 
+// 回傳是否成功發布；成功或失敗的提示都在這裡顯示
 async function publishToCommunityPool(bottleId, sessionId) {
-  if (blockIfVisitor()) return;
+  if (blockIfVisitor()) return false;
   const b = (window.cellar || []).find(x => String(x.id) === String(bottleId));
-  if (!b) return;
+  if (!b) return false;
   if (!localStorage.getItem('bottlesense_account_bound')) {
-    showToast(currentLang === 'zh' ? '🔒 請先登入帳號，先可以公開發布到探索' : '🔒 Please sign in to publish');
+    showToast(currentLang === 'zh' ? '🔒 請先登入帳號，才可公開發布至探索' : '🔒 Please sign in to publish');
     setTimeout(() => openSettings('auth'), 500);
-    return;
+    return false;
   }
   if (await uploadPhotoIfNeeded(b)) await saveBottleToDB(b);
   const s = sessionId ? (b.tastings || []).find(t => String(t.id) === String(sessionId)) : null;
@@ -2228,12 +2245,14 @@ async function publishToCommunityPool(bottleId, sessionId) {
     if (!pr.ok) {
       let c = '', d = {}; try { d = await pr.json(); c = d.error; } catch (e) {}
       showToast(apiErrorMessage(c, d) || (currentLang === 'zh' ? '發布失敗' : 'Publish failed'));
-      return;
+      return false;
     }
     let pj = {}; try { pj = await pr.json(); } catch (e) {}
     showToast(pj.status === 'pending' ? (currentLang === 'zh' ? '✓ 已提交，審核通過後會顯示在探索' : '✓ Submitted for review') : t('published_toast'));
+    return true;
   } catch(e) {
-    showToast(t('published_toast'));
+    showToast((currentLang === 'zh' ? '發布失敗：' : 'Publish failed: ') + apiErrorMessage('NETWORK_ERROR'));
+    return false;
   }
 }
 
@@ -2962,91 +2981,9 @@ function updateRegionalMapTransform() {
 // 5. 渲染世界地圖 Pin 點與品飲動態列表（含自身動態管理與一鍵加想買清單）
 async function renderRealWorldPinsAndFeed() {
   try {
-    let publicFeed = [];
-    try {
-      const res = await fetch(`${WORKER_API_URL}/api/explore`);
-      if (res.ok) publicFeed = await res.json();
-    } catch(e) {}
-
-    if (!publicFeed || !publicFeed.length) {
-      publicFeed = [
-        {
-          id: 'demo-spain',
-          author: 'Carlos (西班牙巡酒)',
-          tastingLocation: '香港 中環',
-          isMine: false,
-          personalRating: 5,
-          image: '',
-          identification: { name: 'Vega Sicilia Único Ribera del Duero', country: '西班牙', region: '里奧哈/杜埃羅', vintage: '2012' },
-          diary: { notes: '西班牙國寶名莊，雪茄盒、成熟黑莓與細膩皮革香氣，單寧如天鵝絨般奢華。' }
-        },
-        {
-          id: 'demo-okinawa',
-          author: 'Ken (琉球行)',
-          isMine: false,
-          personalRating: 5,
-          image: '',
-          identification: { name: '比嘉酒造 殘波白 琉球泡盛', country: '日本', region: '沖繩', vintage: '2023' },
-          diary: { notes: '清澈如泉水，黑麴芳香與果實甘甜極其優雅，正宗沖繩琉球傳統銘品。' }
-        },
-        {
-          id: 'demo-hk',
-          author: 'Terence (本地品飲)',
-          isMine: true,
-          personalRating: 5,
-          image: '',
-          identification: { name: '少爺啤酒 Captains Molasses Stout', country: '香港', region: '沙田火炭', vintage: '2024' },
-          diary: { notes: '黑糖與焦香麥芽醇厚濃郁，香港本地頂級精釀代表作。' }
-        },
-        {
-          id: 'demo-bordeaux',
-          author: 'Alex (品飲家)',
-          isMine: false,
-          personalRating: 5,
-          image: '',
-          identification: { name: 'Château Margaux Premier Grand Cru Classé', country: '法國', region: '波爾多', vintage: '2015' },
-          diary: { notes: '紫羅蘭花香撲鼻，單寧極度絲滑，完美的瑪歌典型風格。' }
-        },
-        {
-          id: 'demo-speyside',
-          author: 'David (威士忌藏家)',
-          isMine: false,
-          personalRating: 5,
-          image: '',
-          identification: { name: 'Macallan 18 Years Double Cask', country: '蘇格蘭', region: '斯貝賽', vintage: '2021' },
-          diary: { notes: '豐富的雪莉乾果香與生薑肉桂辛香，斯貝賽黃金產區之典範。' }
-        },
-        {
-          id: 'demo-yamazaki',
-          author: 'Yuki (日本酒造)',
-          isMine: false,
-          personalRating: 5,
-          image: '',
-          identification: { name: '三得利 山崎 12年 單一麥芽威士忌', country: '日本', region: '山崎', vintage: '2022' },
-          diary: { notes: '水楢木桶帶來的東方線香氣息，果乾、蜂蜜與複雜香料層次。' }
-        },
-        {
-          id: 'demo-napa',
-          author: 'Rachel (加州酒莊巡禮)',
-          tastingLocation: '香港 尖沙咀',
-          isMine: false,
-          personalRating: 4.8,
-          image: '',
-          identification: { name: 'Opus One Napa Valley Red Wine', country: '美國', region: '納帕', vintage: '2019' },
-          diary: { notes: '黑醋栗與黑莓果醬濃郁，烤橡木與摩卡咖啡香氣層次極深。' }
-        },
-        {
-          id: 'demo-taiwan',
-          author: 'Evelyn (台灣威士忌俱樂部)',
-          tastingLocation: '台北 信義',
-          isMine: false,
-          personalRating: 4.9,
-          image: '',
-          identification: { name: 'Kavalan Solist Vinho Barrique Cask', country: '台灣', region: '宜蘭', vintage: '2022' },
-          diary: { notes: '熱帶水果炸裂，哈密瓜、芒果與胡桃巧克力的極致原酒風味。' }
-        }
-      ];
-    }
+    const res = await fetch(`${WORKER_API_URL}/api/explore`);
+    if (!res.ok) throw new Error('explore http ' + res.status);
+    const publicFeed = await res.json();
 
     currentExploreFeed = publicFeed;
     const feedEl = document.getElementById('explore-feed');
@@ -3183,7 +3120,7 @@ function renderFeedView() {
   }
 
   if (!list.length) {
-    feedEl.innerHTML = `<div class="empty-shelf">${mode==='hidden' ? (zh?'沒有隱藏的動態':'Nothing hidden') : mode==='starred' ? (zh?'尚未加星任何動態':'Nothing starred yet') : (zh?'暫無符合的動態':'No tastings match')}</div>`;
+    feedEl.innerHTML = `<div class="empty-shelf">${mode==='hidden' ? (zh?'沒有隱藏的動態':'Nothing hidden') : mode==='starred' ? (zh?'尚未加星任何動態':'Nothing starred yet') : !all.length ? (zh?'尚未有酒友公開分享<br>在酒款的品鑑紀錄按「發布」，即可成為第一位':'No public tastings yet<br>Tap Publish on a tasting log to be the first') : (zh?'暫無符合的動態':'No tastings match')}</div>`;
     return;
   }
   feedEl.innerHTML = list.map((b, idx) => {
@@ -3441,10 +3378,7 @@ function exitRegionalMap() {
 // 8. 社群分享管理按鈕操作
 async function deleteMyExploreShare(itemId) {
   if (!(await askConfirm(currentLang==='zh'?'確定要從酒友探索池收回並刪除此筆分享嗎？':'Remove this tasting share from the explore feed?', { title: currentLang==='zh'?'收回分享':'Retract share', ok: currentLang==='zh'?'收回':'Retract' }))) return;
-  await apiFetch('/api/explore/delete', {
-    method: 'POST',
-    body: JSON.stringify({ ids: [String(itemId)], syncKey: getOrCreateSyncKey() })
-  }).catch(() => {});
+  if (!(await retractExploreItems([String(itemId)]))) return;
   // 同步取消本機該筆品飲記錄的「已發布」狀態
   for (const b of (window.cellar || [])) {
     for (const t of (b.tastings || [])) {
@@ -3714,30 +3648,31 @@ function initCropInteractions() {
   viewport.addEventListener('touchend', onPointerUp);
 }
 
+// 畫面上看得見的範圍，換算為原圖像素；相片被拖離畫面時回傳 null (改用全圖)
+function visibleCropArea(img) {
+  const r = img.getBoundingClientRect();
+  const v = document.getElementById('cropViewport').getBoundingClientRect();
+  const k = img.naturalWidth / r.width;
+  const x = Math.round(Math.max(0, v.left - r.left) * k), y = Math.round(Math.max(0, v.top - r.top) * k);
+  const w = Math.round((Math.min(r.right, v.right) - r.left) * k) - x, h = Math.round((Math.min(r.bottom, v.bottom) - r.top) * k) - y;
+  return w >= 100 && h >= 100 ? { x, y, w, h } : null;
+}
+
 async function confirmCropAndScan(isFullImage = false) {
   const cropImg = document.getElementById('cropTargetImage');
+  const area = isFullImage ? null : visibleCropArea(cropImg); // 必須在關閉裁切畫面前量度
   closeCropModal();
   showScanLoading();
 
   try {
     let dataUrl;
-    if (isFullImage) {
+    if (!area) {
       dataUrl = cropImg.src;
     } else {
       const canvas = document.createElement('canvas');
-      canvas.width = 1000;
-      canvas.height = 1000;
-      const ctx = canvas.getContext('2d');
-
-      ctx.fillStyle = '#080808';
-      ctx.fillRect(0, 0, 1000, 1000);
-
-      ctx.save();
-      ctx.translate(500 + cropTranslateX, 500 + cropTranslateY);
-      ctx.scale(cropScale, cropScale);
-      ctx.drawImage(cropImg, -cropImg.naturalWidth / 2, -cropImg.naturalHeight / 2);
-      ctx.restore();
-
+      canvas.width = area.w;
+      canvas.height = area.h;
+      canvas.getContext('2d').drawImage(cropImg, area.x, area.y, area.w, area.h, 0, 0, area.w, area.h);
       dataUrl = canvas.toDataURL('image/jpeg', 0.85);
     }
 
@@ -4492,11 +4427,20 @@ async function executeSaveProfile() {
 // 9. 登出帳號
 async function executeAccountLogout() {
   const confirmMsg = currentLang === 'zh'
-    ? '確定要登出帳號？登出後將會清空本機暫存藏酒。雲端酒窖資料已安全備份，重新輸入電郵驗證即可再次載入查看。'
-    : 'Are you sure you want to log out? Local data on this device will be cleared. Cloud data is safely backed up and can be restored anytime by verifying your email again.';
+    ? '確定要登出帳號？系統會先將酒窖備份至雲端，再清空這部裝置的資料。重新以電郵登入即可再次載入。'
+    : 'Log out? Your cellar is backed up to the cloud first, then cleared from this device. Sign in with your email again to restore it.';
   if (!(await askConfirm(confirmMsg, { title: currentLang==='zh'?'登出帳號':'Log out', ok: currentLang==='zh'?'登出':'Log out' }))) return;
 
-  try { if (typeof syncToCloudKV === 'function') await syncToCloudKV(); } catch(e) {}
+  showToast(currentLang === 'zh' ? '正在備份至雲端…' : 'Backing up to the cloud…');
+  if (!(await flushSync())) {
+    // 登入已過期：handleAuthExpired 已保留本機酒款並要求重新登入
+    if (!localStorage.getItem('bottlesense_account_bound')) return;
+    const force = await askConfirm(currentLang === 'zh'
+      ? '未能連線備份，部分酒款或筆記可能尚未上傳雲端。\n現在登出會清空這部裝置的資料，未備份的內容將無法復原。'
+      : 'Backup failed. Some bottles or notes may not be in the cloud yet.\nLogging out now clears this device, and anything not backed up is lost for good.',
+      { danger: true, title: currentLang === 'zh' ? '尚未完成備份' : 'Backup not finished', ok: currentLang === 'zh' ? '仍要登出' : 'Log out anyway' });
+    if (!force) return;
+  }
   try { await apiFetch('/api/auth/logout', { method: 'POST' }); } catch(e) {}
   setSessionToken('');
   localStorage.removeItem('bottlesense_plan');
@@ -4533,11 +4477,16 @@ async function executeDeleteAccountPermanently() {
   showToast(currentLang === 'zh' ? '正在註銷帳號…' : 'Deleting account...');
   try {
     const clientSyncKey = localStorage.getItem('bottlesense_sync_key');
-    await apiFetch('/api/account/delete', {
+    const res = await apiFetch('/api/account/delete', {
       method: 'POST',
       body: JSON.stringify({ email, syncKey: clientSyncKey })
     });
-  } catch(e) {}
+    if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(apiErrorMessage(d.error, d) || `Error (${res.status})`); }
+  } catch (e) {
+    const why = e instanceof TypeError ? apiErrorMessage('NETWORK_ERROR') : e.message;
+    await askConfirm((currentLang === 'zh' ? '帳號未能確認註銷，本機資料維持不變。\n' : 'We could not confirm the deletion. Data on this device is unchanged.\n') + why, { single: true, title: currentLang === 'zh' ? '註銷失敗' : 'Deletion failed' });
+    return;
+  }
 
   if (typeof clearLocalCellar === 'function') await clearLocalCellar();
   window.cellar = [];
@@ -4746,14 +4695,14 @@ async function togglePublishSession(bottleId, sessionId) {
   const tItem = b.tastings.find(s => String(s.id) === String(sessionId));
   if (!tItem) return;
 
-  tItem.isPublic = !tItem.isPublic;
-  await saveBottleToDB(b);
-
-  if (tItem.isPublic) {
-    await publishToCommunityPool(bottleId, sessionId);
-    showToast(currentLang==='zh'?'✓ 已成功發布至酒友探索池！':'✓ Published to Community Feed!');
+  if (!tItem.isPublic) {
+    if (!(await publishToCommunityPool(bottleId, sessionId))) return;
+    tItem.isPublic = true;
+    await saveBottleToDB(b);
   } else {
-    await unpublishFromCommunityPool(bottleId, sessionId);
+    if (!(await unpublishFromCommunityPool(bottleId, sessionId))) return;
+    tItem.isPublic = false;
+    await saveBottleToDB(b);
     showToast(currentLang==='zh'?'✓ 已收回該筆公開品飲手記':'✓ Withdrawn from Community Feed');
   }
   renderBottleDetail(bottleId);

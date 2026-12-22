@@ -282,6 +282,7 @@ async function deleteBottlesLocalRaw(ids) {
 let _syncTimer = null;
 let _syncing = false;
 let _syncAgain = false;
+let _syncOk = false; // 最近一次同步是否已確認寫入雲端
 
 function scheduleSync() {
   clearTimeout(_syncTimer);
@@ -295,6 +296,7 @@ async function syncToCloudKV() {
   if (!currentKey) return false;
   if (_syncing) { _syncAgain = true; return false; }
   _syncing = true;
+  _syncOk = false;
   let changed = false;
   try {
     // snap 之後本機再改嘅欄位時間戳一定大過佢，寫回雲端結果時要保留
@@ -332,6 +334,7 @@ async function syncToCloudKV() {
       if (again) _syncAgain = true;
     }
     setSyncStatus('ok');
+    _syncOk = true;
   } catch(e) {
     console.warn('cloud sync failed', e);
     if (!navigator.onLine) setSyncStatus('offline'); else if (window._syncState === 'syncing') setSyncStatus('error');
@@ -346,6 +349,18 @@ async function syncToCloudKV() {
   return changed;
 }
 
+
+// 清空本機前用：等進行中的同步完成，再送一次最新資料；只有雲端確認收到才回傳 true
+async function flushSync() {
+  const run = (async () => {
+    while (_syncing) await new Promise(r => setTimeout(r, 100));
+    clearTimeout(_syncTimer);
+    _syncOk = false; // 唯讀模式會直接返回，不可沿用上次結果
+    await syncToCloudKV();
+    return _syncOk;
+  })();
+  return Promise.race([run, new Promise(r => setTimeout(() => r(false), 20000))]);
+}
 
 /* ---------------- 相片上傳：base64 → 雲端網址 (突破 KV 單值上限，並可離線快取) ---------------- */
 let _photoTimer = null;

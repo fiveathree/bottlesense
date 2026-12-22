@@ -65,6 +65,7 @@ BottleSense 係一個酒類「電子酒窖」PWA：影酒標 -> AI 辨識 -> 決
 - **計數用 Durable Object**（`Limiter`，SQLite，Workers 免費方案；綁定 `LIMITER`）：掃描月額度 `quota:`、所有 `rl:` 限流、OTP（`otp:` 驗證碼 + 錯誤次數、`otpcd:` 冷卻）、獎勵次數 `bonus:` 都喺 DO，原子操作，並發唔會超額。每個「計數 + 身分」一個 DO（鍵去掉尾段日期）。「成功先扣」用 `limReserve` → `limCommit`／`limRelease`（預留 5 分鐘自動失效）。第一次讀取時由舊 KV 帶入（遷移）。DO 出錯時退回 KV 計數（盡力），OTP 驗證一律失敗，錯誤寫入 `ailast`（`model: limiter`）。規格：`docs/specs/2026-10-quota-durable-object.md`；測試要 mock `env.LIMITER`（`idFromName`／`get().fetch`）。
 - **同步（逐欄位合併）**：每支酒 `_f`（欄位時間戳）、品鑑 `_t`、刪除品鑑 `_td`；刪除酒款 `bottlesense_deleted` 刪除優先（`saveBottleToDB` 唔會清走、已刪酒款唔寫入並觸發 `onBottleGone`）。時間戳用混合邏輯時鐘（`hlcNow`），伺服器把快過伺服器 5 分鐘以上嘅時間戳壓到伺服器時間。合併邏輯 `worker.js` `syncNormalize`／`syncMergeBottle` 同 `db.js` `stampBottle`／`applyServerBottle` 要一齊改，`SYNC_META` 兩邊一致。每個同步碼一個 `UserSync` DO 排隊讀寫 `user:` KV（`userMerge()`），寫 `user:` 記錄一律經佢。`imageData` 已停用：唔寫、唔同步，只有 `imageData` 嘅舊酒款會搬去 `image`。規格：`docs/specs/2026-10-sync-merge.md`。
 - 刪帳號：會清走所有舊同步碼上載嘅相片（`photoowners:<email>`，由 `rotateKey` 記錄；記錄前已換碼嘅舊相仍清唔到）、全部探索池項目（分頁）、`expimg:index` 相關項目。
+- **唔可以假成功**：清空本機前要 `flushSync()` 回 true；註銷／發布／收回要睇 `res.ok` 先當成功；探索頁冇資料就顯示空白狀態，唔可以放虛構分享。
 - 前端彈窗：`modal-container` 有內容時 `html.modal-open` 鎖住背景捲動；彈窗高度已扣頂部／底部安全區。
 
 ## 3. 部署方法
@@ -80,6 +81,7 @@ BottleSense 係一個酒類「電子酒窖」PWA：影酒標 -> AI 辨識 -> 決
 
 環境冇現成測試套件；用 Playwright + 內存 mock Worker 做整合測試（腳本放 `/tmp`，易失，要時重建）：
 
+0. **自動測試**：`node --test tests/`（無需安裝套件；登出、註銷、裁切、編輯、發布、筆記狀態、探索空白頁。改到呢啲功能前後都要行，修 bug 要加一條）。
 1. **語法檢查**：`node --check app.js`、`node --check worker/worker.js`（commit 前必做）。
 2. **Mock 環境**：
    - Playwright：`/opt/npm-tools/node_modules/playwright`，Chromium：`/opt/pw-browsers/chromium-1194/chrome-linux/chrome`（`--no-sandbox`），視窗 `390x800`（手機）。
