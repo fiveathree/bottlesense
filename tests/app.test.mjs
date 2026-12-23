@@ -43,7 +43,7 @@ function boot() {
   ctx.askConfirm = async m => { t.asks.push(m); return t.answers.length ? t.answers.shift() : true; };
   ctx.saveBottleToDB = async () => { t.saved++; return true; };
   t.real = { renderBottleDetail: ctx.renderBottleDetail, renderHome: ctx.renderHome };
-  for (const f of ['renderBottleDetail', 'renderExplore', 'renderSettings', 'renderHome', 'openMemoryCard', 'refreshMe', 'updateHeaderGreeting', 'openSettings']) ctx[f] = () => {};
+  for (const f of ['renderBottleDetail', 'renderSettings', 'renderHome', 'openMemoryCard', 'refreshMe', 'openSettings']) ctx[f] = () => {};
   t.reply = (status, body = {}) => { ctx.fetch = async () => new Response(JSON.stringify(body), { status }); };
   t.offline = () => { ctx.fetch = async () => { throw new TypeError('Failed to fetch'); }; };
   t.bottle = o => { const b = ctx.normalizeBottle({ id: 'b1', identification: { name: 'A', category: '紅酒', country: '法國', country_en: 'France', region: '波爾多', region_en: 'Bordeaux', vintage: '2015' }, ...o }); ctx.cellar = [b]; return b; };
@@ -157,56 +157,16 @@ test('編輯：沒有改動的欄位維持原狀', async () => {
   assert.deepEqual({ ...b.identification }, { name: 'A2', country: '法國', country_en: 'France' });
 });
 
-/* ---- 5. 探索 ---- */
-async function explore(setup) {
-  const t = boot(); setup(t);
-  await t.ctx.renderRealWorldPinsAndFeed();
-  return { html: t.ctx.document.getElementById('explore-feed').innerHTML, pins: t.ctx.document.getElementById('geoPinsContainer').innerHTML };
-}
-test('探索：沒有分享時顯示空白狀態，不可出現虛構酒友', async () => {
-  const r = await explore(t => t.reply(200, []));
-  assert.match(r.html, /尚未有酒友公開分享/);
-  assert.equal(r.pins, '');
-  assert.doesNotMatch(read('app.js'), /id: 'demo-/);
-});
-test('探索：載入失敗與沒有分享要分開顯示', async () => {
-  for (const f of [t => t.reply(500), t => t.offline()]) assert.match((await explore(f)).html, /暫時無法載入/);
-});
-
-/* ---- 6. 發布 / 收回 ---- */
-function shareSetup(isPublic, bound = true) {
-  const t = boot(); t.x = { id: 't1', dateStr: '2026-01-01 20:00', rating: 4, st: 'opened', isPublic };
-  t.b = t.bottle({ status: 'opened', tastings: [t.x] });
-  if (bound) t.store.set('bottlesense_account_bound', 'a@b.test');
-  return t;
-}
-test('發布：未登入、斷網、被拒絕都不可標示為已公開', async () => {
-  for (const [bound, f] of [[false, t => t.reply(200)], [true, t => t.offline()], [true, t => t.reply(403, { error: 'AGE_REQUIRED' })]]) {
-    const t = shareSetup(false, bound); f(t);
-    await t.ctx.togglePublishSession('b1', 't1');
-    assert.equal(!!t.x.isPublic, false);
-    assert.equal(okToast(t), false);
-    assert.equal(t.toasts.length, 1);
-  }
-});
-test('發布：成功只提示一次；待審核不可說成已發布', async () => {
-  for (const [body, re] of [[{}, /已成功發布/], [{ status: 'pending' }, /審核/]]) {
-    const t = shareSetup(false); t.reply(200, body);
-    await t.ctx.togglePublishSession('b1', 't1');
-    assert.equal(t.x.isPublic, true);
-    assert.equal(t.toasts.length, 1);
-    assert.match(t.toasts[0], re);
-  }
-});
-test('收回或刪除：伺服器未確認前，保留公開標示和紀錄', async () => {
-  const t = shareSetup(true); t.offline();
-  await t.ctx.togglePublishSession('b1', 't1');
+/* ---- 5. 收回舊版公開紀錄 (公開發布功能已移除) ---- */
+test('收回：伺服器未確認前，保留公開標示和紀錄', async () => {
+  const t = boot(); const x = { id: 't1', dateStr: '2026-01-01 20:00', rating: 4, st: 'opened', isPublic: true };
+  const b = t.bottle({ status: 'opened', tastings: [x] });
+  t.store.set('bottlesense_account_bound', 'a@b.test'); t.offline();
+  await t.ctx.retractSession('b1', 't1');
   await t.ctx.deleteSession('b1', 't1');
-  assert.equal(t.x.isPublic, true);
-  assert.equal(t.b.tastings.length, 1);
-  assert.equal(okToast(t), false);
-  t.reply(200); await t.ctx.togglePublishSession('b1', 't1');
-  assert.equal(t.x.isPublic, false);
+  assert.deepEqual([x.isPublic, b.tastings.length, okToast(t)], [true, 1, false]);
+  t.reply(200); await t.ctx.retractSession('b1', 't1');
+  assert.equal(x.isPublic, false);
 });
 
 /* ---- 7. 筆記與狀態 ---- */
@@ -242,7 +202,7 @@ test('刪筆記：不會搬走已饋贈的酒；刪除「飲盡」紀錄會還�
 const tick = () => new Promise(r => setTimeout(r, 5));
 function pages() {
   const t = boot(); Object.assign(t.ctx, t.real); t.bottle({ status: 'unopened' });
-  t.ctx.loadOffersInto = t.ctx.refreshQuota = () => {};
+  t.ctx.refreshQuota = () => {};
   t.key = () => vm.runInContext('navKey', t.ctx);
   t.ctx.modalContainer = vm.runInContext('modalContainer', t.ctx);
   return t;
@@ -290,7 +250,6 @@ test('返回鍵：首頁開過彈窗後，按一次就離開，不會空按', as
 function scanning() {
   const t = pages(); let finish;
   t.ctx.fetch = (u, o) => String(u).endsWith('/api/scan') ? new Promise((res, rej) => { finish = (st, b) => res(new Response(JSON.stringify(b), { status: st })); o.signal.addEventListener('abort', () => rej(Object.assign(new Error('x'), { name: 'AbortError' }))); }) : Promise.resolve(new Response('{}'));
-  t.ctx.sendDemandSignal = () => {};
   t.ctx.renderHome();
   t.job = t.ctx.runScan('data:image/jpeg;base64,AAAA');
   t.finish = async (st, b) => { finish(st, b); await t.job; };
@@ -329,8 +288,37 @@ test('辨識：伺服器繁忙可用同一張相重試；非酒類相片不可',
 /* ---- 10. 處理建議 ---- */
 test('建議：按狀態顯示下一步，已完成的酒不顯示', () => {
   const t = boot(); const has = (status, key) => t.ctx.verdictActionHTML({ id: 'b1', status }, key);
-  assert.match(has('unopened', 'keep'), /移至珍藏/); assert.match(has('kept', 'drink'), /記錄這次品鑑/);
-  assert.match(has('opened', 'open'), /約朋友共飲/); assert.match(has('kept', 'gift'), /標示為已饋贈/);
-  for (const s of ['finished', 'gifted', 'wishlist']) assert.equal(has(s, 'drink'), '');
+  assert.match(has('unopened', 'keep'), /移至珍藏/); assert.match(has('kept', 'gift'), /標示為已饋贈/);
+  for (const s of ['finished', 'gifted', 'wishlist']) assert.equal(has(s, 'gift'), '');
   assert.equal(has('kept', 'keep'), '');
+});
+
+/* ---- 11. 簡化版面 ---- */
+const S = { unopened: 'now', opened: 'now', kept: 'now', finished: 'past', gifted: 'past', sold: 'past', wishlist: 'wish' };
+test('酒窖：每種狀態都歸入三組之一，沒有酒會消失', () => {
+  const t = pages(); const html = {};
+  t.ctx.cellar = Object.keys(S).map(status => t.ctx.normalizeBottle({ id: status, status, identification: { name: 'N-' + status } }));
+  for (const g of ['now', 'past', 'wish']) { t.ctx.setCellarGroup(g); html[g] = vm.runInContext('main.innerHTML', t.ctx); }
+  for (const [st, g] of Object.entries(S)) for (const k in html) assert.equal(html[k].includes('>N-' + st + '<'), k === g, st + '/' + k);
+});
+test('詳情：每種狀態只有一個金色按鈕，並保留最愛標記', () => {
+  for (const status of Object.keys(S)) {
+    const t = pages(); const b = t.bottle({ status, isFavorite: true, party: { date: '2026-01-01' } });
+    t.ctx.renderBottleDetail('b1');
+    assert.equal(vm.runInContext('main.innerHTML', t.ctx).split('btn-primary').length - 1, 1, status);
+    assert.deepEqual([b.isFavorite, b.party.date], [true, '2026-01-01']);
+  }
+});
+test('詳情：訪客看不到任何修改或記錄按鈕', () => {
+  const t = pages(); t.bottle({ tastings: [{ id: 't1', dateStr: '2026-01-01', rating: 4 }] });
+  vm.runInContext('isVisitorMode = true', t.ctx); t.ctx.renderBottleDetail('b1');
+  assert.doesNotMatch(vm.runInContext('main.innerHTML', t.ctx), /openAddSessionModal|openStatusSheet|openBottleMenu|deleteSession|setBuyPrice|shareSingle/);
+});
+test('啟動：有酒開酒窖，沒有酒開掃描', () => {
+  const t = pages(); t.ctx.landing(); assert.equal(t.key(), 'cellar');
+  t.ctx.cellar = []; t.ctx.landing(); assert.equal(t.key(), 'home');
+});
+test('返回鍵：由酒窖入「我的」再返回', async () => {
+  const t = pages(); t.ctx.renderCellar(); t.ctx.renderMe(); assert.equal(t.key(), 'me');
+  t.ctx.history.back(); await tick(); assert.equal(t.key(), 'cellar');
 });

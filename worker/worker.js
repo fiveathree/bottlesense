@@ -1024,10 +1024,11 @@ export default {
     try {
       // ---------- 認證 ----------
       if (path === '/api/auth/send-otp' && request.method === 'POST') {
-        const { email, name, gender, birthday, type } = await readJson(request, 10_000);
+        const { email, name, gender, birthday, adult, type } = await readJson(request, 10_000);
         const e = String(email || '').toLowerCase().trim();
         if (!isEmail(e)) throw new HttpError(400, 'INVALID_EMAIL');
-        if (type === 'register') {
+        // 新版註冊只要求聲明年滿 18 歲，不再收集生日；舊版前端仍會送生日，照舊檢查
+        if (type === 'register' && !(adult === true && !birthday)) {
           if (!validBirthday(birthday)) throw new HttpError(400, 'BIRTHDAY_REQUIRED');
           if (ageOf(birthday) < minAge(env)) throw new HttpError(403, 'UNDER_AGE', { minAge: minAge(env) });
         }

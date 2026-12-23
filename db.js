@@ -32,6 +32,8 @@ function setSyncStatus(state) {
   const labels = en ? { ok: 'Synced', syncing: 'Syncing...', offline: 'Offline (will sync later)', error: 'Sync failed', auth: 'Please sign in again' } : { ok: '已同步', syncing: '同步中…', offline: '離線 (稍後自動同步)', error: '同步失敗', auth: '需要重新登入' };
   el.title = labels[state] || '';
   el.setAttribute('aria-label', labels[state] || '');
+  const tx = document.getElementById('syncText');
+  if (tx) tx.textContent = labels[state] || '';
 }
 
 // 統一 API 入口：自動附上登入 token 與同步碼；401 時通知 UI 重新登入

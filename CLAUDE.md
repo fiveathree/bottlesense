@@ -30,28 +30,29 @@ BottleSense 係一個酒類「電子酒窖」PWA：影酒標 -> AI 辨識 -> 決
 | 檔案 | 作用 |
 |---|---|
 | `index.html` | 入口、OG/Twitter meta、`color-scheme: dark`、腳本用 `?v=N` 做 cache bust |
-| `app.js` (~4800 行) | 全部 UI 邏輯、i18n、各頁面渲染 |
+| `app.js` (~2800 行) | 全部 UI 邏輯、i18n、各頁面渲染 |
 | `db.js` | `WORKER_API_URL`、`apiFetch`、同步、相片上傳 (`shrinkDataUrl`, `uploadPhotoDataUrl`) |
 | `icons.js` | MutationObserver：把 emoji 換成 SVG 線條圖示 |
-| `style.css` | **必須純 ASCII**（中文字只可以放喺 JS/HTML）。每輪改動喺檔尾追加區塊 |
+| `style.css` | **必須純 ASCII**（中文字只可以放喺 JS/HTML）。字級只用 `--fs-1` 至 `--fs-5`（12/14/16/20/28），唔好喺檔尾疊補丁，直接改原有規則，盡量唔用 `!important` |
 | `sw.js` | Service Worker，`VERSION = 'bs-vN'` |
 | `admin.html` | 後台（見下），`noindex` |
 | `privacy.html` | 私隱政策（App 內以彈窗顯示） |
 | `worker/worker.js` | Cloudflare Worker API (`bottlesense-api`)，KV 儲存 |
 | `worker/wrangler.jsonc` | Worker 設定（KV 綁定、placement） |
-| `map_*.webp` | 地區地圖（金線風格） |
 
 **資料**：用戶酒窖存喺本機 IndexedDB，登入後同步到 Worker KV。每支酒 `bottle` 物件：`identification`、`scan`（含 `vm` 八大價值、`rec`、`price`）、`tastings[]`、`status`（`unopened/opened/finished/kept/gifted/wishlist`）、`buy`（買入價）、`personalRating`。
 
-**i18n**：`I18N.zh/en` + `t()`；`applyStaticI18n()` 處理 `data-i18n`；`dz()` 字典式翻譯產地/類別；`placeLabel()`/`PLACE_EN` 翻譯地點；語言切換用 `window._detailId` 保持喺詳情頁。新增任何文案**要同時寫中英**，並用 `audit.mjs` 式檢查英文版有冇漏中文。
+**i18n**：`I18N.zh/en` + `t()`；`applyStaticI18n()` 處理 `data-i18n`；`dz()` 字典式翻譯產地/類別；語言切換用 `window._detailId` 保持喺詳情頁。新增任何文案**要同時寫中英**，並用 `audit.mjs` 式檢查英文版有冇漏中文。
 
-**重要 UI 系統**：`askConfirm()` 自訂確認窗（唔好用 `confirm()`）、`timelineHTML()` 品鑑時間軸（由上至下按時間，最舊喺上）、`priceCardHTML()` 價格卡、`renderVerdictCard()` + `scoreReason()` 判決卡、探索頁 `renderFeedView()`、AI 推薦 `openRecommend()`。
+**版面（2026-12 簡化，規格 docs/specs/2026-12-simplify.md）**：底部三格「酒窖 `renderCellar`／掃描 `renderHome`／我的 `renderMe`」。酒窖分三組（`groupOf()`：現有 = 未開、已開、珍藏；已飲用 = 飲盡、饋贈、舊 sold；願望），六種 `status` 資料不變。詳情頁每頁只有一個金色按鈕；次要資料用 `foldHTML()` 收合成一行，展開狀態記喺 `foldState`。小視窗用 `sheetHTML(title, body)`。確認用 `askConfirm()`。
+
+**已移除（要還原可由 git `dbc94ac` 取回）**：探索地圖、公開發布、圖鑑／稀有度、最愛、約飲、性別／生日欄、贊助購買建議、匿名需求／買入價統計。酒款上嘅 `isFavorite`、`party`、品鑑 `isPublic` 資料保留唔清；`isPublic` 紀錄仍可用 `retractSession()` 收回。Worker 相關路由同後台未刪，前端唔再呼叫。
 
 **Worker 主要路由**（`worker/worker.js`）
 - 用戶：`/api/scan`（AI 辨識，有配額）、`/api/quota`、OTP 登入、同步、`/api/photo`
 - 探索池：`/api/explore*`、發布時自動審查（待覆核會 `h=2`，被舉報 3 次隱藏 `h=1`）
 - 商業：`/api/offers`（商家贊助配對，支援特價 `was`+`until`）、`/api/signal`（匿名需求）、`/api/price/report|community`（社群成交價，>=3 人先顯示）
-- 評分佐證：掃描結果帶 `critics`（只含級別 tier/band、來源名單、話題度，無具體分數）；`/api/verify` 用 Anthropic web_search 查證（每日 訪客 2 / 免費 5 / Pro 20，`VERIFY_GLOBAL_DAILY` 全站上限，結果按酒款快取 `crit:` `pair:` 30 日）；`/api/heat` 讀匿名需求計數（<3 不顯示）。前端 `criticsCardHTML()` 放喺八維下面。
+- 評分佐證：掃描結果帶 `critics`（只含級別 tier/band、來源名單、話題度，無具體分數）；`/api/verify` 用 Anthropic web_search 查證（每日 訪客 2 / 免費 5 / Pro 20，`VERIFY_GLOBAL_DAILY` 全站上限，結果按酒款快取 `crit:` `pair:` 30 日）；`/api/heat` 讀匿名需求計數（<3 不顯示）。前端 `criticsBodyHTML()` 喺「評分與價值」入面。
 - AI：`/api/recommend`（下一支推薦）、`/api/bottle-image`（推薦用酒瓶相：先搵探索池索引 `expimg:index`，再 Wikimedia Commons）
 - 配餐建議（docs/specs/2026-10-food-pairing.md）：掃描結果帶 `pairing`（`foods[{zh,en}]` 3-4 樣 + `zh`/`en` 一句原因；AI 唔肯定時 `foods` 為空，前端顯示「暫無配餐建議」，唔可以寫死預設食物）；舊酒款喺詳情頁撳「取得配餐建議」→ `/api/pairing`（快速模型先、只送酒款屬性、按酒款快取 `pair:` 90 日，每日 訪客 3 / 免費 10 / Pro 30 成功先扣，唔扣辨識額度）。前端存喺酒款頂層 `pairing` 欄位（逐欄位同步）。
 - ops 用量總覽 `/api/ops/daily`：以 `Authorization: Bearer <OPS_STATS_TOKEN>` 保護，只回每日掃描／註冊次數同模型計數（`m:<日期>` 入面嘅數字），唔回任何個人資料。
@@ -84,7 +85,7 @@ BottleSense 係一個酒類「電子酒窖」PWA：影酒標 -> AI 辨識 -> 決
 
 環境冇現成測試套件；用 Playwright + 內存 mock Worker 做整合測試（腳本放 `/tmp`，易失，要時重建）：
 
-0. **自動測試**：`node --test tests/app.test.mjs`（無需安裝套件；登出、註銷、裁切、編輯、發布、筆記狀態、探索空白頁、頁面歷史、背景辨識。改到呢啲功能前後都要行，修 bug 要加一條）。
+0. **自動測試**：`node --test tests/app.test.mjs`（無需安裝套件；登出、註銷、裁切、編輯、收回公開、筆記狀態、頁面歷史、背景辨識、酒窖分組、詳情按鈕。改到呢啲功能前後都要行，修 bug 要加一條）。
 1. **語法檢查**：`node --check app.js`、`node --check worker/worker.js`（commit 前必做）。
 2. **Mock 環境**：
    - Playwright：`/opt/npm-tools/node_modules/playwright`，Chromium：`/opt/pw-browsers/chromium-1194/chrome-linux/chrome`（`--no-sandbox`），視窗 `390x800`（手機）。
@@ -93,16 +94,16 @@ BottleSense 係一個酒類「電子酒窖」PWA：影酒標 -> AI 辨識 -> 決
    - 要測 AI：stub `globalThis.fetch` 攔截 `api.anthropic.com`，回傳假 JSON。
    - Worker 單獨測：直接 `worker.fetch(new Request(...), env, {waitUntil:p=>p})`。
 3. **截圖並用 Read 睇**：每個改過嘅畫面都要睇（中文版 + 英文版）。modal 開住會擋點擊，測下一步前先 `closeModal()`。
-4. **必測情境**：首頁、酒窖（篩選只有酒類）、酒款詳情（價格卡、判決卡、時間軸）、記錄品鑑（一個畫面、無捲動）、紀念卡、探索頁、AI 推薦、`admin.html` 登入同各卡。
+4. **必測情境**：酒窖三組、酒款詳情（四個收合項、狀態、⋯）、掃描、我的（登入前後）、記錄品鑑（一個畫面、無捲動）、紀念卡、AI 推薦、朋友分享連結、`admin.html`。
 5. **英文版 CJK 審計**：切英文後掃描畫面文字，確認冇漏譯繁中。
 6. **iPhone 真機**行為（鍵盤、日期選擇器）模擬唔到，要明確叫用戶驗證。
 
 ## 5. 私隱同安全規則 (必須遵守)
 
 - **只收酒款屬性**：需求訊號、社群價、AI 推薦只送「酒名/品類/產地/年份/價錢」等屬性，**唔送相片、帳號、同步碼、位置**。後台只見數量同匿名統計。
-- 匿名功能（購買建議、需求統計、社群成交價）受用戶設定「購買建議及匿名統計」控制；關閉就唔可以發送。
+- 前端已冇匿名統計同購買建議；如要再加，必須先有用戶可以關閉嘅設定。
 - 社群成交價要 >=3 人先顯示；同一裝置對同一支酒只計一次。
-- **年齡**：App 係 18+ 服務（首次進入有年齡確認；Worker 有 `MIN_AGE` / 生日檢查）。唔好移除年齡把關；如改語氣，要保留年齡聲明。
+- **年齡**：App 係 18+ 服務。首次進入有年齡確認；註冊要剔選「已年滿 18 歲」，前端送 `adult: true`，Worker 冇呢個聲明就照舊要生日同 `MIN_AGE` 檢查。唔好移除年齡把關。
 - 探索池公開前自動審查（非酒類相片拒絕、可疑項目入「待覆核」），被舉報 3 次自動隱藏，後台可通過/移除/封鎖。
 - 後台只靠 `ADMIN_TOKEN`；`admin.html` 把 token 放 `sessionStorage`，唔可以 hard-code。新增 admin 路由一定要經 Bearer 驗證。
 - CORS：只允許 `https://fiveathree.github.io` 同 localhost（`allowedOrigin`）。
@@ -126,9 +127,6 @@ BottleSense 係一個酒類「電子酒窖」PWA：影酒標 -> AI 辨識 -> 決
 
 **未做 / 構想**
 - 商家資料加「圖片連結」欄，推薦同商家貨品吻合時用商家相。
-- 年齡確認改為「同意條款 + 確認年滿 18 歲」單一掣（已向用戶提議，未獲確認）；亦未有正式使用條款頁（只有私隱政策）。
-- 特價功能已就緒（商家 `was` + `until`），但**未有任何商家**；需要用戶搵 1-2 間商家，用後台「商家與特價產品」輸入。
-- 發布品飲時提示「公開瓶身相」，以提升推薦圖片命中率。
 - 後台統計數據由部署當日開始累積，之前冇資料。
 - 「用戶需求」後台列表已放寬至顯示所有信號（原先 >=3 才顯示）。
 
