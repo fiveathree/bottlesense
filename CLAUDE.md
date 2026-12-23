@@ -46,6 +46,8 @@ BottleSense 係一個酒類「電子酒窖」PWA：影酒標 -> AI 辨識 -> 決
 
 **版面（2026-12 簡化，規格 docs/specs/2026-12-simplify.md）**：底部三格「酒窖 `renderCellar`／掃描 `renderHome`／我的 `renderMe`」。酒窖分三組（`groupOf()`：現有 = 未開、已開、珍藏；已飲用 = 飲盡、饋贈、舊 sold；願望），六種 `status` 資料不變。詳情頁每頁只有一個金色按鈕；次要資料用 `foldHTML()` 收合成一行，展開狀態記喺 `foldState`。小視窗用 `sheetHTML(title, body)`。確認用 `askConfirm()`。
 
+**搜尋／排名／數量（2026-12，規格 docs/specs/2026-12-find-rank-stock.md）**：`cellarList()` 負責搜尋（跨三組、忽略重音）同排序（`SORTS`）；輸入時只更新 `#cellar-list`，唔好整頁重畫。排名用 `rankMap()`（同分同名次，冇評分唔排）。`bottleScore()` = 八維平均；冇 AI 資料時 `hasAdvice()` 為 false，唔顯示建議。酒款頂層欄位 `qty`（冇 = 1，用 `bottleQty()` 讀）同 `place`（私人，分享時會剔走）。飲盡／饋贈多於一支時只減數量（`finishOne()`、`moveStatus(id, st, 'one'|'all')`）。
+
 **已移除（要還原可由 git `dbc94ac` 取回）**：探索地圖、公開發布、圖鑑／稀有度、最愛、約飲、性別／生日欄、贊助購買建議、匿名需求／買入價統計。酒款上嘅 `isFavorite`、`party`、品鑑 `isPublic` 資料保留唔清；`isPublic` 紀錄仍可用 `retractSession()` 收回。Worker 相關路由同後台未刪，前端唔再呼叫。
 
 **Worker 主要路由**（`worker/worker.js`）

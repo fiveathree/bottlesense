@@ -32,6 +32,8 @@ const galleryInput = document.getElementById('galleryInput');
 let currentView = 'home';
 let currentGroup = 'now'; // 'now' 現有 | 'past' 已飲用 | 'wish' 願望
 let activeFilter = 'all';
+let cellarQuery = ''; // 搜尋時跨越三組，避免找不到已飲用的酒
+let cellarSort = localStorage.getItem('bottlesense_sort') || 'new';
 
 let isVisitorMode = false;
 let visitorCellarData = null;
@@ -468,7 +470,7 @@ function renderHome() {
               <path d="M21.6 22.4a3.6 3.6 0 0 1 2.4-1" opacity="0.8"/>
             </svg>
           </button>
-          <button class="text-btn" onclick="openGallery()">${t('choose_album')}</button>
+          <div style="display:flex; justify-content:center; gap:20px;"><button class="text-btn" onclick="openGallery()">${t('choose_album')}</button><button class="text-btn" onclick="openManualAdd('unopened')">${zh ? '手動輸入' : 'Enter by hand'}</button></div>
           ${failedScan ? `<button class="btn btn-ghost btn-sm" style="margin-top:14px;" onclick="runScan(failedScan)">${zh ? '重試上次未完成的相片' : 'Retry the last photo'}</button>` : ''}
         </div>
       </section>
@@ -596,21 +598,79 @@ function thumbHTML(b) {
 }
 function vintageText(b) { const v = String(bottleVintage(b) || ''); return /無年份|^N\.?V\.?$/i.test(v) ? '' : dz(v); }
 
-function cellarRowHTML(b) {
-  const zh = currentLang === 'zh', group = groupOf(b);
+function cellarRowHTML(b, rank) {
+  const zh = currentLang === 'zh', group = groupOf(b), q = bottleQty(b);
   const last = group === 'past' && latestTasting(b);
   const sub = [
-    group === 'past' || ['opened', 'kept'].includes(b.status) ? statusName(b.status) : '',
+    cellarQuery || group === 'past' || ['opened', 'kept'].includes(b.status) ? statusName(b.status) : '',
     last ? String(last.dateStr || '').slice(0, 10) : '',
-    vintageText(b), bottleRegionDisp(b) || bottleCountryDisp(b) || dz(bottleCategory(b))
+    vintageText(b), bottleRegionDisp(b) || bottleCountryDisp(b) || dz(bottleCategory(b)),
+    q > 1 ? qtyText(q) : '', isVisitorMode || group === 'past' ? '' : b.place
   ].filter(Boolean).join(' · ');
-  const key = deriveVerdict(b).key;
-  const advice = group === 'now' && !(b.status === 'kept' && key === 'keep') ? VERDICTS[key][zh ? 'tagZh' : 'tagEn'] : '';
+  const key = deriveVerdict(b).key, score = bottleScore(b), mid = priceInfo(b).mid;
+  const tag = cellarSort === 'score' ? (score ? (zh ? score + ' 分' : String(score)) : (zh ? '未評分' : 'No score'))
+    : cellarSort === 'price' ? (mid ? fmtMoney(mid, priceCur()) : (zh ? '未有價格' : 'No price'))
+    : group === 'now' && hasAdvice(b) && !(b.status === 'kept' && key === 'keep') ? VERDICTS[key][zh ? 'tagZh' : 'tagEn'] : '';
   return `<button class="row" onclick="renderBottleDetail('${esc(b.id)}')">
+      ${rank ? `<span class="row-rank" aria-label="${zh ? '第 ' + rank + ' 名' : 'Rank ' + rank}">${rank}</span>` : cellarSort === 'score' ? '<span class="row-rank">-</span>' : ''}
       ${thumbHTML(b)}
       <span class="row-main"><span class="row-title">${esc(bottleName(b))}</span><span class="row-sub">${esc(sub)}</span></span>
-      ${advice ? `<span class="row-tag">${advice}</span>` : ''}
+      ${tag ? `<span class="row-tag">${tag}</span>` : ''}
     </button>`;
+}
+
+const bottleQty = b => Math.min(999, Math.max(1, Math.floor(Number(b.qty)) || 1));
+const qtyText = n => currentLang === 'zh' ? n + ' 支' : n + (n === 1 ? ' bottle' : ' bottles');
+const SORTS = {
+  new: ['最新加入', 'Newest', (a, b) => (b.addedAt || 0) - (a.addedAt || 0)],
+  score: ['分數由高至低', 'Top score', (a, b) => bottleScore(b) - bottleScore(a)],
+  price: ['價格由高至低', 'Top price', (a, b) => (priceInfo(b).mid || 0) - (priceInfo(a).mid || 0)],
+  name: ['名稱', 'Name', (a, b) => bottleName(a).localeCompare(bottleName(b), currentLang === 'zh' ? 'zh-Hant' : 'en')]
+};
+// 同分同名次 (1, 2, 2, 4)；沒有評分的酒不排名
+function rankMap(list) {
+  const scores = list.map(bottleScore).filter(Boolean);
+  return new Map(list.map(b => { const x = bottleScore(b); return [b, x ? scores.filter(y => y > x).length + 1 : 0]; }));
+}
+function searchText(b) {
+  const x = safeIdentification(b), en = [x.name_en, x.country_en, x.region_en];
+  return [bottleName(b), x.producer, bottleCategory(b), bottleCountry(b), bottleRegion(b), bottleVintage(b), ...en,
+    dz(bottleCategory(b)), dz(bottleCountry(b)), dz(bottleRegion(b)), isVisitorMode ? '' : b.place].filter(Boolean).join(' ');
+}
+// 忽略大小寫與重音符號：輸入 chateau 也找到 Château
+const foldText = v => String(v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+function cellarList() {
+  const words = foldText(cellarQuery).split(/\s+/).filter(Boolean);
+  const all = window.cellar || [];
+  const list = words.length ? all.filter(b => { const x = foldText(searchText(b)); return words.every(w => x.includes(w)); })
+    : all.filter(b => groupOf(b) === currentGroup && (activeFilter === 'all' || bottleCategory(b) === activeFilter));
+  return list.sort((SORTS[cellarSort] || SORTS.new)[2]);
+}
+function cellarListHTML(list) {
+  const zh = currentLang === 'zh';
+  const ranks = cellarSort === 'score' ? rankMap(list) : null;
+  if (list.length) return list.map(b => cellarRowHTML(b, ranks && ranks.get(b))).join('');
+  if (cellarQuery) return `<div class="empty">${zh ? '找不到相符的酒款。' : 'No matching bottles.'}</div>`;
+  const empty = {
+    now: zh ? '酒窖尚未有酒。拍攝酒標即可加入。' : 'No bottles yet. Scan a label to add one.',
+    past: zh ? '飲盡或已饋贈的酒會在這裡。' : 'Finished and gifted bottles appear here.',
+    wish: zh ? '想買的酒會在這裡。' : 'Bottles you want appear here.'
+  }[currentGroup];
+  return `<div class="empty">${isVisitorMode ? (zh ? '這裡未有酒款。' : 'Nothing here yet.') : empty}${currentGroup === 'now' && !isVisitorMode ? `<button class="btn btn-primary" onclick="goHome()">${zh ? '掃描第一支酒' : 'Scan a bottle'}</button>` : ''}</div>`;
+}
+const countText = list => qtyText(list.reduce((n, b) => n + bottleQty(b), 0));
+// 只更新清單：整頁重畫會令搜尋欄失去焦點，並打斷中文輸入法
+function searchCellar(v) {
+  cellarQuery = v.trim();
+  const list = cellarList();
+  document.getElementById('cellar-list').innerHTML = cellarListHTML(list);
+  document.getElementById('cellar-count').textContent = countText(list);
+  document.querySelectorAll('.segment button').forEach(x => x.setAttribute('aria-pressed', String(!cellarQuery && x.dataset.g === currentGroup)));
+}
+function setCellarSort(v) {
+  cellarSort = v;
+  localStorage.setItem('bottlesense_sort', v);
+  renderCellar();
 }
 
 function renderCellar() {
@@ -624,34 +684,32 @@ function renderCellar() {
   // 篩選只在酒款較多時出現，少量酒款一眼看完
   const cats = inGroup.length > 10 ? [...new Set(inGroup.map(bottleCategory).filter(Boolean))] : [];
   if (!cats.includes(activeFilter)) activeFilter = 'all';
-  const list = activeFilter === 'all' ? inGroup : inGroup.filter(b => bottleCategory(b) === activeFilter);
-  const empty = {
-    now: zh ? '酒窖尚未有酒。拍攝酒標即可加入。' : 'No bottles yet. Scan a label to add one.',
-    past: zh ? '飲盡或已饋贈的酒會在這裡。' : 'Finished and gifted bottles appear here.',
-    wish: zh ? '想買的酒會在這裡。' : 'Bottles you want appear here.'
-  }[currentGroup];
-  const emptyText = isVisitorMode ? (zh ? '這裡未有酒款。' : 'Nothing here yet.') : empty;
+  const list = cellarList();
   main.innerHTML = `
     <div class="view">
       <header class="page-head">
         <h1>${isVisitorMode ? (zh ? '朋友的酒窖' : 'Shared cellar') : t('nav_cellar')}</h1>
-        <span class="page-count">${inGroup.length}${zh ? ' 支' : ''}</span>
+        <span class="page-count" id="cellar-count">${countText(list)}</span>
         ${isVisitorMode ? `<button class="text-btn" onclick="toggleLanguage()">${zh ? 'English' : '中文'}</button>`
           : all.length ? `<button class="tool-btn" onclick="shareEntireCellar()" aria-label="${zh ? '分享酒窖' : 'Share cellar'}">${ICON.share}</button>` : ''}
       </header>
+      ${all.length ? `<div class="find-row">
+        <input type="search" class="text-input" value="${esc(cellarQuery)}" oninput="searchCellar(this.value)" enterkeyhint="search" autocomplete="off" placeholder="${zh ? '搜尋酒款' : 'Search'}" aria-label="${zh ? '搜尋酒款' : 'Search bottles'}">
+        <select class="text-input" onchange="setCellarSort(this.value)" aria-label="${zh ? '排序' : 'Sort by'}">${Object.keys(SORTS).map(k => `<option value="${k}" ${k === cellarSort ? 'selected' : ''}>${SORTS[k][zh ? 0 : 1]}</option>`).join('')}</select>
+      </div>` : ''}
       <div class="segment" role="group" aria-label="${zh ? '分類' : 'Groups'}">
-        ${['now', 'past', 'wish'].map(g => `<button aria-pressed="${g === currentGroup}" onclick="setCellarGroup('${g}')">${t('group_' + g)}</button>`).join('')}
+        ${['now', 'past', 'wish'].map(g => `<button data-g="${g}" aria-pressed="${!cellarQuery && g === currentGroup}" onclick="setCellarGroup('${g}')">${t('group_' + g)}</button>`).join('')}
       </div>
       ${cats.length > 1 ? `<div class="filter-row">${['all', ...cats].map(c => `<button class="filter-chip ${c === activeFilter ? 'active' : ''}" aria-pressed="${c === activeFilter}" data-cat="${esc(c)}" onclick="setCellarFilter(this.dataset.cat)">${c === 'all' ? t('filter_all') : esc(dz(c))}</button>`).join('')}</div>` : ''}
       ${currentGroup === 'wish' && !isVisitorMode ? `<button class="row row-link" onclick="openRecommend()"><span class="row-main"><span class="row-title">${zh ? 'AI 推薦下一支' : 'What to try next'}</span><span class="row-sub">${zh ? '按您的酒窖口味與價位分析' : 'Based on your cellar and budget'}</span></span>${ICON.next}</button>` : ''}
-      <div class="row-list">${list.map(cellarRowHTML).join('')}</div>
-      ${list.length ? '' : `<div class="empty">${emptyText}${currentGroup === 'now' && !isVisitorMode ? `<button class="btn btn-primary" onclick="goHome()">${zh ? '掃描第一支酒' : 'Scan a bottle'}</button>` : ''}</div>`}
+      <div class="row-list" id="cellar-list">${cellarListHTML(list)}</div>
+      ${currentGroup === 'wish' && !isVisitorMode ? `<button class="text-btn" onclick="openManualAdd('wishlist')">${zh ? '手動輸入想買的酒' : 'Add a bottle by hand'}</button>` : ''}
       ${isVisitorMode ? `<button class="btn btn-ghost btn-block" onclick="exitVisitorMode()">${zh ? '返回我的酒窖' : 'Back to my cellar'}</button>`
         : all.length && !localStorage.getItem('bottlesense_account_bound') ? `<p class="page-note">${zh ? '酒款目前只儲存在這部裝置。' : 'Bottles are stored on this device only.'} <button class="text-btn" onclick="openSettings('auth')">${zh ? '登入備份' : 'Sign in to back up'}</button></p>` : ''}
     </div>`;
 }
-function setCellarGroup(g) { currentGroup = g; activeFilter = 'all'; renderCellar(); }
-function setCellarFilter(c) { activeFilter = c; renderCellar(); }
+function setCellarGroup(g) { currentGroup = g; activeFilter = 'all'; cellarQuery = ''; renderCellar(); }
+function setCellarFilter(c) { activeFilter = c; cellarQuery = ''; renderCellar(); }
 
 
 
@@ -678,7 +736,14 @@ function normVerdictKey(a) {
 }
 
 function bottleVM(b) {
-  return calibrateValueMap(b.scan?.vm || safeIdentification(b).vm || {}, bottleCategory(b), bottleName(b));
+  const raw = b.scan?.vm || safeIdentification(b).vm || {};
+  // 沒有 AI 評分就不校正：否則手動輸入的啤酒會憑空得到分數
+  return Object.values(raw).some(v => Number(v) > 0) ? calibrateValueMap(raw, bottleCategory(b), bottleName(b)) : {};
+}
+const bottleScore = b => vmTotal(bottleVM(b));
+function hasAdvice(b) {
+  const rec = b.scan?.rec || safeIdentification(b).rec || {};
+  return !!(bottleScore(b) || normVerdictKey(rec.verdict) || normVerdictKey(rec.actions?.[0]?.a));
 }
 
 function deriveVerdict(b) {
@@ -915,7 +980,7 @@ function scoreReason(k, vm, zh) {
 }
 
 function renderVerdictCard(b) {
-  if (groupOf(b) === 'past') return ''; // 酒已飲盡或送出，沒有可建議的事
+  if (groupOf(b) === 'past' || !hasAdvice(b)) return ''; // 酒已飲盡、送出，或手動輸入而沒有 AI 分析
   const d = deriveVerdict(b);
   return `
     <section class="verdict">
@@ -929,7 +994,7 @@ function renderVerdictCard(b) {
 
 // 建議的下一步；願望清單或已在珍藏的酒沒有可做的動作
 function verdictAction(b, key) {
-  if (isVisitorMode || groupOf(b) !== 'now') return '';
+  if (isVisitorMode || groupOf(b) !== 'now' || !hasAdvice(b)) return '';
   if (key === 'keep') return b.status === 'kept' ? '' : 'keep';
   return key === 'gift' ? 'gift' : ''; // 開瓶或慢飲：頁底的「記錄品鑑」就是下一步
 }
@@ -1078,6 +1143,8 @@ function renderBottleDetail(id) {
   const vm = bottleVM(b);
   const pi = priceInfo(b), pair = pairingOf(b), total = vmTotal(vm);
   const logs = (b.tastings || []).length;
+  const peers = (window.cellar || []).filter(x => groupOf(x) === groupOf(b) && bottleScore(x));
+  const rank = peers.length > 1 && rankMap(peers).get(b);
   const price = pi.retail || pi.market;
   const act = verdictAction(b, deriveVerdict(b).key); // 每頁只有一個金色按鈕
 
@@ -1099,9 +1166,10 @@ function renderBottleDetail(id) {
       ${conf && conf < 55 && !isVisitorMode ? `<p class="page-note">${zh ? '酒標辨識可信度較低，請核對資料。' : 'Low scan confidence. Please check the details.'} <button class="text-btn" onclick="openEditBottleModal('${bid}')">${t('edit_info')}</button></p>` : ''}
       ${renderVerdictCard(b)}
       <div class="folds">
+        ${!isVisitorMode && groupOf(b) === 'now' ? `<button class="menu-row stock-row" onclick="openStockSheet('${bid}')"><span>${zh ? '數量與位置' : 'Quantity and place'}</span><span class="fold-value">${esc([qtyText(bottleQty(b)), b.place].filter(Boolean).join(' · '))}</span>${ICON.next}</button>` : ''}
         ${foldHTML('logs', zh ? '品鑑紀錄' : 'Tasting notes', logs ? (zh ? logs + ' 次' : String(logs)) : (zh ? '未有' : 'None'), timelineHTML(b))}
         ${foldHTML('price', zh ? '價格參考' : 'Price', price ? priceRangeText(price) : (zh ? '暫無資料' : 'n/a'), priceBodyHTML(b))}
-        ${total ? foldHTML('score', zh ? '評分與價值' : 'Scores', zh ? total + ' 分' : String(total), scoreBodyHTML(b, vm)) : ''}
+        ${total ? foldHTML('score', zh ? '評分與價值' : 'Scores', (zh ? total + ' 分' : String(total)) + (rank ? (zh ? ` · ${t('group_' + groupOf(b))}第 ${rank} 名` : ` · #${rank} of ${peers.length}`) : ''), scoreBodyHTML(b, vm)) : ''}
         ${isVisitorMode && !pair ? '' : foldHTML('pair', zh ? '配餐' : 'Food pairing', pair && pair.foods.length ? pair.foods.slice(0, 2).map(f => zh ? f.zh : f.en).join(zh ? '、' : ', ') : (zh ? '未有' : 'None'), pairingBodyHTML(b))}
       </div>
       ${!isVisitorMode ? `<div class="stick-act"><button class="btn ${act ? 'btn-ghost' : 'btn-primary'} btn-block" onclick="openAddSessionModal('${bid}')">${t('btn_add_log')}</button></div>` : ''}
@@ -1118,6 +1186,66 @@ function sheetHTML(title, body) {
       </div>
     </div>`;
 }
+function stockFieldsHTML(b) {
+  const zh = currentLang === 'zh';
+  const places = [...new Set((window.cellar || []).map(x => x.place).filter(Boolean))];
+  return `
+    <label class="field-label" for="stock-qty">${zh ? '數量' : 'Quantity'}</label>
+    <div class="stepper"><button type="button" onclick="stepQty(-1)" aria-label="${zh ? '減少' : 'Less'}">-</button><input id="stock-qty" class="text-input" type="number" inputmode="numeric" min="1" max="999" value="${bottleQty(b)}"><button type="button" onclick="stepQty(1)" aria-label="${zh ? '增加' : 'More'}">+</button></div>
+    <label class="field-label" for="stock-place">${zh ? '存放位置（選填）' : 'Place (optional)'}</label>
+    <input id="stock-place" class="text-input" maxlength="40" list="stock-places" autocomplete="off" value="${esc(b.place || '')}" placeholder="${zh ? '例如：酒櫃第二層' : 'e.g. Wine fridge, shelf 2'}">
+    <datalist id="stock-places">${places.map(p => `<option value="${esc(p)}">`).join('')}</datalist>`;
+}
+function stepQty(d) { const el = document.getElementById('stock-qty'); el.value = bottleQty({ qty: bottleQty({ qty: el.value }) + d }); }
+function readStock(b) {
+  b.qty = bottleQty({ qty: document.getElementById('stock-qty').value });
+  b.place = document.getElementById('stock-place').value.trim().slice(0, 40);
+}
+function openStockSheet(id) {
+  const b = (window.cellar || []).find(x => String(x.id) === String(id));
+  if (!b || blockIfVisitor()) return;
+  const zh = currentLang === 'zh';
+  sheetHTML(zh ? '數量與位置' : 'Quantity and place', `${stockFieldsHTML(b)}<button class="btn btn-primary btn-block" onclick="saveStock('${esc(b.id)}')">${zh ? '儲存' : 'Save'}</button>`);
+}
+async function saveStock(id) {
+  const b = (window.cellar || []).find(x => String(x.id) === String(id));
+  if (!b || blockIfVisitor()) return;
+  readStock(b);
+  await saveBottleToDB(b);
+  closeModal();
+  refreshDetail(id);
+}
+
+const MANUAL_CATS = ['紅酒', '白酒', '氣泡酒', '威士忌', '清酒', '白蘭地', '琴酒', '蘭姆酒', '啤酒', '其他'];
+function openManualAdd(status) {
+  if (blockIfVisitor()) return;
+  const zh = currentLang === 'zh';
+  const field = (id, label, extra = '') => `<div><label class="field-label" for="new-${id}">${label}</label><input id="new-${id}" class="text-input" autocomplete="off" ${extra}></div>`;
+  sheetHTML(zh ? '手動輸入' : 'Enter by hand', `
+    ${field('name', zh ? '酒款名稱' : 'Name', 'maxlength="120"')}
+    <div class="field-pair">
+      <div><label class="field-label" for="new-category">${zh ? '類別' : 'Category'}</label><select id="new-category" class="text-input">${MANUAL_CATS.map(c => `<option value="${c}">${esc(dz(c))}</option>`).join('')}</select></div>
+      ${field('vintage', zh ? '年份（選填）' : 'Vintage (optional)', 'maxlength="20" inputmode="numeric"')}
+      ${field('country', zh ? '國家（選填）' : 'Country (optional)', 'maxlength="40"')}
+      ${field('region', zh ? '產區（選填）' : 'Region (optional)', 'maxlength="60"')}
+    </div>
+    ${status === 'wishlist' ? '' : stockFieldsHTML({})}
+    <button class="btn btn-primary btn-block" onclick="saveManualBottle('${status}')">${zh ? '加入' : 'Add'}</button>`);
+}
+async function saveManualBottle(status) {
+  if (blockIfVisitor()) return;
+  const zh = currentLang === 'zh';
+  const val = k => document.getElementById('new-' + k).value.trim();
+  if (!val('name')) { showToast(zh ? '請輸入酒款名稱' : 'Please enter a name'); return; }
+  const tags = { category: val('category'), vintage: val('vintage'), country: val('country'), region: val('region') };
+  const b = normalizeBottle({ id: uid(), identification: { name: val('name'), ...tags }, tags, status, addedAt: Date.now() });
+  if (status !== 'wishlist') readStock(b);
+  if (!(await saveBottleToDB(b))) { showToast(zh ? '未能儲存，請再試一次' : 'Could not save, please try again'); return; }
+  window.cellar.unshift(b);
+  closeModal();
+  renderBottleDetail(b.id);
+}
+
 function openStatusSheet(id) {
   const b = (window.cellar || []).find(x => String(x.id) === String(id));
   if (!b || blockIfVisitor()) return;
@@ -1247,14 +1375,30 @@ function renderRadar(vm) {
 }
 
 
-async function moveStatus(id, newStatus) {
+async function moveStatus(id, newStatus, scope) {
   if (blockIfVisitor()) return;
   const b = (window.cellar || []).find(x => String(x.id) === String(id));
   if (!b) return;
-  b.status = newStatus;
+  const zh = currentLang === 'zh', qty = bottleQty(b);
+  const leaving = groupOf(b) === 'now' && ['finished', 'gifted'].includes(newStatus) && qty > 1;
+  if (leaving && !scope) {
+    const row = (s, label) => `<button class="menu-row" onclick="closeModal(); moveStatus('${esc(b.id)}', '${newStatus}', '${s}')"><span>${label}</span>${ICON.next}</button>`;
+    sheetHTML(statusName(newStatus), row('one', zh ? '只計 1 支' : 'Just 1 bottle') + row('all', zh ? `全部 ${qty} 支` : `All ${qty} bottles`));
+    return;
+  }
+  if (scope === 'one' && leaving) b.qty = qty - 1;
+  else b.status = newStatus;
   await saveBottleToDB(b);
-  showToast((currentLang === 'zh' ? '✓ 已移至「' : '✓ Moved to ') + statusName(newStatus) + (currentLang === 'zh' ? '」' : ''));
+  showToast(scope === 'one' && leaving ? leftText(b) : (zh ? '✓ 已移至「' : '✓ Moved to ') + statusName(newStatus) + (zh ? '」' : ''));
   refreshDetail(id);
+}
+const leftText = b => currentLang === 'zh' ? `✓ 已減 1 支，尚餘 ${bottleQty(b)} 支` : `✓ 1 removed, ${bottleQty(b)} left`;
+// 記錄「飲盡」時若有多於一支，只減一支；餘下的仍未開封
+function finishOne(b) {
+  if (groupOf(b) !== 'now' || bottleQty(b) < 2) { b.status = 'finished'; return; }
+  b.qty = bottleQty(b) - 1;
+  if (b.status !== 'kept') b.status = 'unopened';
+  showToast(leftText(b));
 }
 
 function openEditBottleModal(id) {
@@ -1504,7 +1648,9 @@ async function saveNewSession(bottleId) {
     Object.keys(old).forEach(k => { if (!(k in newSession) && k !== 'photo') newSession[k] = old[k]; });
     b.tastings[b.tastings.indexOf(old)] = newSession;
     const oldSt = old.st || (b.status === 'finished' ? 'finished' : 'opened'); // 同編輯畫面的預設值一致
-    syncBottleFromTastings(b, newSession.st !== oldSt && latestTasting(b) === newSession);
+    const stChanged = newSession.st !== oldSt && latestTasting(b) === newSession;
+    syncBottleFromTastings(b, stChanged && newSession.st !== 'finished');
+    if (stChanged && newSession.st === 'finished') finishOne(b);
     await saveBottleToDB(b);
     closeModal();
     refreshDetail(bottleId);
@@ -1513,7 +1659,7 @@ async function saveNewSession(bottleId) {
   }
   b.tastings.unshift(newSession);
   b.personalRating = newSession.rating;
-  b.status = currentSessStatus === 'finished' ? 'finished' : 'opened';
+  if (currentSessStatus === 'finished') finishOne(b); else b.status = 'opened';
   delete b.party;
   await saveBottleToDB(b);
   closeModal();
@@ -1553,8 +1699,9 @@ async function publishCellarForShare() {
   const key = getOrCreateSyncKey();
   const ownerName = localStorage.getItem('bottlesense_profile_name') || '品飲家';
   try {
+    // 存放位置屬私人資料，不放入分享
     // imageData 只係 image 嘅重複副本 (多數係大型 base64)，分享時唔送，減少上載時間
-    const cellar = (window.cellar || []).map(({ imageData, ...b }) => (b.image || !imageData ? b : { ...b, image: imageData }));
+    const cellar = (window.cellar || []).map(({ imageData, place, ...b }) => (b.image || !imageData ? b : { ...b, image: imageData }));
     const res = await apiFetch('/api/cellar/publish', {
       method: 'POST',
       body: JSON.stringify({ syncKey: key, cellar, ownerName })
@@ -2604,12 +2751,12 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 
 /* ---------------- 匯出 CSV ---------------- */
 function exportCellarCSV() {
-  const rows = [['名稱', '酒莊/品牌', '類別', '國家', '產區', '年份', '狀態', '收藏', '加入日期', '品飲次數', '最近評分', '最近品飲備註']];
+  const rows = [['名稱', '酒莊/品牌', '類別', '國家', '產區', '年份', '狀態', '收藏', '加入日期', '品飲次數', '最近評分', '最近品飲備註', '數量', '存放位置', 'AI 評分']];
   const stName = { unopened: '未開封', opened: '品鑑中', finished: '已品畢', kept: '典藏', gifted: '已贈送', sold: '已售出', wishlist: '心儀' };
   (window.cellar || []).forEach(b => {
     const last = (b.tastings || [])[0] || {};
     rows.push([bottleName(b), (b.identification && b.identification.producer) || '', bottleCategory(b), bottleCountry(b), bottleRegion(b), bottleVintage(b),
-      stName[b.status] || b.status, b.isFavorite ? '是' : '', b.addedAt ? new Date(b.addedAt).toISOString().slice(0, 10) : '', (b.tastings || []).length, last.rating || '', last.notes || '']);
+      stName[b.status] || b.status, b.isFavorite ? '是' : '', b.addedAt ? new Date(b.addedAt).toISOString().slice(0, 10) : '', (b.tastings || []).length, last.rating || '', last.notes || '', bottleQty(b), b.place || '', bottleScore(b) || '']);
   });
   const esc2 = v => '"' + String(v ?? '').replace(/"/g, '""').replace(/^([=+\-@])/, "'$1") + '"';
   const csv = '\ufeff' + rows.map(r => r.map(esc2).join(',')).join('\r\n');

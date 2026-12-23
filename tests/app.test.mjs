@@ -287,7 +287,7 @@ test('辨識：伺服器繁忙可用同一張相重試；非酒類相片不可',
 
 /* ---- 10. 處理建議 ---- */
 test('建議：按狀態顯示下一步，已完成的酒不顯示', () => {
-  const t = boot(); const has = (status, key) => t.ctx.verdictActionHTML({ id: 'b1', status }, key);
+  const t = boot(); const has = (status, key) => t.ctx.verdictActionHTML({ id: 'b1', status, scan: { vm: { ql: 60 } } }, key);
   assert.match(has('unopened', 'keep'), /移至珍藏/); assert.match(has('kept', 'gift'), /標示為已饋贈/);
   for (const s of ['finished', 'gifted', 'wishlist']) assert.equal(has(s, 'gift'), '');
   assert.equal(has('kept', 'keep'), '');
@@ -321,4 +321,61 @@ test('啟動：有酒開酒窖，沒有酒開掃描', () => {
 test('返回鍵：由酒窖入「我的」再返回', async () => {
   const t = pages(); t.ctx.renderCellar(); t.ctx.renderMe(); assert.equal(t.key(), 'me');
   t.ctx.history.back(); await tick(); assert.equal(t.key(), 'cellar');
+});
+
+/* ---- 12. 搜尋、排名、數量 ---- */
+const scored = (t, id, n, o = {}) => t.ctx.normalizeBottle({ id, identification: { name: id }, status: 'unopened', scan: n ? { vm: Object.fromEntries(['mv', 'ql', 'dv', 'pv', 'sv', 'gv', 'cv', 'sto'].map(k => [k, n])) } : {}, ...o });
+const names = t => [...t.ctx.cellarList()].map(b => b.id);
+test('排名：分數由高至低、同分同名次、未評分排最後且沒有名次', () => {
+  const t = pages();
+  t.ctx.cellar = [scored(t, 'none', 0), scored(t, 'b', 70), scored(t, 'a', 90), scored(t, 'c', 70), scored(t, 'd', 50), scored(t, 'gone', 99, { status: 'finished' })];
+  t.ctx.setCellarSort('score');
+  assert.deepEqual(names(t), ['a', 'b', 'c', 'd', 'none']);
+  assert.deepEqual([...t.ctx.rankMap(t.ctx.cellarList()).values()], [1, 2, 2, 4, 0]);
+  t.ctx.renderBottleDetail('d');
+  assert.match(vm.runInContext('main.innerHTML', t.ctx), /50 分 · 現有第 4 名/);
+});
+test('排名：手動輸入的啤酒沒有評分，不可憑空得分或顯示建議', () => {
+  const t = pages(); const b = t.bottle({ identification: { name: 'X', category: '啤酒' } });
+  assert.equal(vm.runInContext('bottleScore(cellar[0])', t.ctx), 0);
+  assert.equal(t.ctx.renderVerdictCard(b), '');
+});
+test('搜尋：跨三組、忽略重音與大小寫、可用英文產區或位置', () => {
+  const t = pages();
+  t.ctx.cellar = [scored(t, 'Château X', 0, { status: 'finished' }), scored(t, 'Y', 0, { place: '廚房', identification: { name: 'Y', region: '波爾多', region_en: 'Bordeaux' } })];
+  for (const [q, want] of [['chateau', ['Château X']], ['bordeaux y', ['Y']], ['廚房', ['Y']], ['zzz', []]]) { t.ctx.searchCellar(q); assert.deepEqual(names(t), want, q); }
+  t.ctx.setCellarGroup('now'); assert.deepEqual(names(t), ['Y']);
+});
+async function finishLog(qty, status) {
+  const t = pages(); const b = t.bottle({ qty, status }); t.ctx.renderBottleDetail('b1');
+  vm.runInContext("currentSessStatus = 'finished'", t.ctx); t.ctx._sessEditId = null;
+  await t.ctx.saveNewSession('b1'); return [b.status, b.qty, b.tastings.length];
+}
+test('數量：記錄飲盡只減一支，最後一支才移至已飲用', async () => {
+  assert.deepEqual(await finishLog(3, 'opened'), ['unopened', 2, 1]);
+  assert.deepEqual(await finishLog(3, 'kept'), ['kept', 2, 1]);
+  assert.deepEqual(await finishLog(1, 'opened'), ['finished', 1, 1]);
+  assert.deepEqual(await finishLog(undefined, 'opened'), ['finished', undefined, 1]);
+});
+test('數量：饋贈多於一支時先詢問，再按選擇處理', async () => {
+  const t = pages(); const b = t.bottle({ qty: 3 });
+  await t.ctx.moveStatus('b1', 'gifted'); assert.deepEqual([b.status, b.qty, t.saved], ['unopened', 3, 0]);
+  await t.ctx.moveStatus('b1', 'gifted', 'one'); assert.deepEqual([b.status, b.qty], ['unopened', 2]);
+  await t.ctx.moveStatus('b1', 'gifted', 'all'); assert.deepEqual([b.status, b.qty], ['gifted', 2]);
+});
+test('數量：只接受 1 至 999 的整數', () => {
+  const t = boot(); for (const [v, w] of [['', 1], ['0', 1], ['-3', 1], ['2.9', 2], ['5000', 999], ['abc', 1]]) assert.equal(vm.runInContext('bottleQty', t.ctx)({ qty: v }), w, v);
+});
+test('手動輸入：沒有名稱不可加入；加入後進入詳情', async () => {
+  const t = pages(); t.ctx.renderHome(); const set = (k, v) => { t.ctx.document.getElementById(k).value = v; };
+  await t.ctx.saveManualBottle('unopened'); assert.equal(t.ctx.cellar.length, 1);
+  set('new-name', 'My Wine'); set('new-category', '紅酒'); set('stock-qty', '2'); set('stock-place', '廚房');
+  await t.ctx.saveManualBottle('unopened');
+  const b = t.ctx.cellar[0]; assert.deepEqual([b.identification.name, b.qty, b.place, t.key()], ['My Wine', 2, '廚房', 'detail:' + b.id]);
+});
+test('分享：不會送出存放位置', async () => {
+  const t = pages(); t.bottle({ place: '保險箱' }); let body = '';
+  t.ctx.fetch = async (u, o) => { body = o.body; return new Response('{"shareId":"S1"}'); };
+  assert.equal(await t.ctx.publishCellarForShare(), 'S1');
+  assert.ok(body.includes('b1')); assert.ok(!body.includes('保險箱'));
 });
