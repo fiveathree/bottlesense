@@ -10,7 +10,8 @@ if (modalContainer) new MutationObserver(() => {
 // iOS 收起鍵盤後，固定喺底部嘅導航列有時會停留喺鍵盤原本嘅位置：輸入時先隱藏導航列，
 // 鍵盤收起後再顯示並輕推捲動位置，令瀏覽器重新計算位置 (只切換 class，唔追蹤鍵盤高度)
 (function () {
-  const isField = el => !!el && ((el.tagName === 'INPUT' && !/^(button|submit|reset|checkbox|radio|range|file|color|image|hidden)$/i.test(el.type)) || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
+  // 只計會叫出鍵盤的欄位；SELECT (排序選單) 不會
+  const isField = el => !!el && ((el.tagName === 'INPUT' && !/^(button|submit|reset|checkbox|radio|range|file|color|image|hidden)$/i.test(el.type)) || el.tagName === 'TEXTAREA' || el.isContentEditable);
   const root = document.documentElement;
   let t = null;
   const settle = () => {
@@ -20,6 +21,9 @@ if (modalContainer) new MutationObserver(() => {
   };
   document.addEventListener('focusin', e => { if (isField(e.target)) { clearTimeout(t); root.classList.add('kb-open'); } });
   document.addEventListener('focusout', e => { if (isField(e.target)) { clearTimeout(t); t = setTimeout(settle, 150); } });
+  // 有焦點的輸入欄被重畫移除時，iOS 不會發出 focusout，導航列會一直隱藏
+  const redraw = new MutationObserver(() => { if (root.classList.contains('kb-open') && !isField(document.activeElement)) { clearTimeout(t); t = setTimeout(settle, 150); } });
+  for (const el of [main, modalContainer]) if (el) redraw.observe(el, { childList: true });
   // 鍵盤收起但輸入欄仍有焦點 (例如向下掃收起) 時，等可視範圍回復全高先處理
   if (window.visualViewport) window.visualViewport.addEventListener('resize', () => {
     if (root.classList.contains('kb-open') && window.visualViewport.height >= window.innerHeight - 1) { clearTimeout(t); t = setTimeout(() => { root.classList.remove('kb-open'); window.scrollTo(window.scrollX, window.scrollY); }, 150); }
@@ -1163,6 +1167,7 @@ function renderBottleDetail(id) {
           ${isVisitorMode ? `<span class="muted">${statusName(b.status)}</span>` : `<button class="status-btn" onclick="openStatusSheet('${bid}')">${statusName(b.status)}${ICON.down}</button>`}
         </div>
       </header>
+      ${mergeNoteHTML(b)}
       ${conf && conf < 55 && !isVisitorMode ? `<p class="page-note">${zh ? '酒標辨識可信度較低，請核對資料。' : 'Low scan confidence. Please check the details.'} <button class="text-btn" onclick="openEditBottleModal('${bid}')">${t('edit_info')}</button></p>` : ''}
       ${renderVerdictCard(b)}
       <div class="folds">
@@ -1944,6 +1949,50 @@ function confirmCropAndScan(isFullImage = false) {
 }
 
 // 用戶可在等候時去其他頁面：完成後只在仍停留於辨識畫面時才跳轉，否則以提示通知
+// 重複掃描：酒名、年份相同，而酒廠、容量沒有衝突，才當作同一款。寧可漏合併，也不可混淆兩款酒
+const plainKey = v => foldText(v || '').replace(/[^\p{L}\p{N}]/gu, '');
+const vintageKey = b => (String(bottleVintage(b)).match(/(19|20)\d{2}/) || [plainKey(vintageText(b))])[0];
+const volumeMl = v => { const m = String(v || '').toLowerCase().match(/([\d.]+)\s*(ml|cl|l|毫升|公升)/); return m ? Math.round(m[1] * ({ cl: 10, l: 1000, 公升: 1000 }[m[2]] || 1)) : 0; };
+function sameBottle(a, b) {
+  const x = safeIdentification(a), y = safeIdentification(b), name = plainKey(x.name);
+  const p = plainKey(x.producer), q = plainKey(y.producer), v = volumeMl(x.vol), w = volumeMl(y.vol);
+  return !!name && name === plainKey(y.name) && vintageKey(a) === vintageKey(b)
+    && (!p || !q || p.includes(q) || q.includes(p)) && (!v || !w || v === w);
+}
+// 已飲用的酒不合併：再買一支要另開紀錄，才不會改動舊紀錄
+function findSameBottle(b) {
+  const list = (window.cellar || []).filter(x => groupOf(x) === 'now' && sameBottle(x, b));
+  return ['unopened', 'kept', 'opened'].map(st => list.find(x => x.status === st)).find(Boolean) || list[0];
+}
+let lastMerge = null; // 供詳情頁復原；重新開啟 App 後不保留
+function mergeScan(old, fresh) {
+  // 手動輸入的酒沒有 AI 資料，掃描後補上；已有的資料不覆蓋
+  if (!hasAdvice(old)) {
+    old.scan = fresh.scan;
+    for (const k in fresh.identification) if (!old.identification[k]) old.identification[k] = fresh.identification[k];
+    if (!bottleImage(old)) old.image = fresh.image;
+    if (!old.pairing && fresh.pairing) old.pairing = fresh.pairing;
+  }
+  old.qty = bottleQty({ qty: bottleQty(old) + 1 });
+  lastMerge = { id: old.id, qty: old.qty, fresh };
+}
+function mergeNoteHTML(b) {
+  if (isVisitorMode || !lastMerge || lastMerge.id !== b.id || lastMerge.qty !== bottleQty(b) || groupOf(b) !== 'now') return '';
+  const zh = currentLang === 'zh';
+  return `<p class="page-note">${zh ? `已有此酒，數量增至 ${qtyText(lastMerge.qty)}。` : `Already in your cellar. Now ${qtyText(lastMerge.qty)}.`} <button class="text-btn" onclick="undoMerge(false)">${zh ? '不增加' : 'Do not add'}</button> <button class="text-btn" onclick="undoMerge(true)">${zh ? '另存一款' : 'Save separately'}</button></p>`;
+}
+async function undoMerge(separate) {
+  const m = lastMerge, b = m && (window.cellar || []).find(x => x.id === m.id);
+  if (!b || blockIfVisitor() || bottleQty(b) !== m.qty) return;
+  lastMerge = null;
+  b.qty = bottleQty({ qty: m.qty - 1 });
+  await saveBottleToDB(b);
+  if (separate) { window.cellar.unshift(m.fresh); await saveBottleToDB(m.fresh); }
+  refreshDetail(b.id);
+  if (separate) renderBottleDetail(m.fresh.id);
+  else showToast(currentLang === 'zh' ? `✓ 數量維持 ${qtyText(b.qty)}` : `✓ Still ${qtyText(b.qty)}`);
+}
+
 async function runScan(dataUrl) {
   const run = scanRun = { ctl: new AbortController(), cancelled: false };
   scanRuns.add(run);
@@ -1977,6 +2026,15 @@ async function runScan(dataUrl) {
       addedAt: Date.now()
     });
 
+    const same = findSameBottle(bottle);
+    if (same) {
+      mergeScan(same, bottle);
+      await saveBottleToDB(same);
+      if (watching()) { renderBottleDetail(same.id); return; }
+      showToast(zh ? `✓ 已有此酒，數量增至 ${qtyText(bottleQty(same))}：${bottleName(same)}` : `✓ Already in your cellar, now ${qtyText(bottleQty(same))}: ${bottleName(same)}`);
+      if (navKey === 'cellar' && !modalContainer.firstElementChild) renderCellar();
+      return;
+    }
     window.cellar.unshift(bottle);
     await saveBottleToDB(bottle);
     if (watching()) { renderBottleDetail(bottle.id); return; }

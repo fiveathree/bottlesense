@@ -48,6 +48,9 @@ BottleSense 係一個酒類「電子酒窖」PWA：影酒標 -> AI 辨識 -> 決
 
 **搜尋／排名／數量（2026-12，規格 docs/specs/2026-12-find-rank-stock.md）**：`cellarList()` 負責搜尋（跨三組、忽略重音）同排序（`SORTS`）；輸入時只更新 `#cellar-list`，唔好整頁重畫。排名用 `rankMap()`（同分同名次，冇評分唔排）。`bottleScore()` = 八維平均；冇 AI 資料時 `hasAdvice()` 為 false，唔顯示建議。酒款頂層欄位 `qty`（冇 = 1，用 `bottleQty()` 讀）同 `place`（私人，分享時會剔走）。飲盡／饋贈多於一支時只減數量（`finishOne()`、`moveStatus(id, st, 'one'|'all')`）。
 
+**重複掃描（2026-12）**：`findSameBottle()` 只喺「現有」搵酒名、年份相同而酒廠／容量冇衝突嘅酒，搵到就 `mergeScan()` 加一支；詳情頁 `mergeNoteHTML()` 可以復原或另存。唔好放寬去模糊比對（山崎 12 年／白州 12 年會撈亂）。
+**底部導航列**：鍵盤打開時用 `kb-open` 隱藏。只有會叫出鍵盤嘅欄位先計，SELECT 唔計；輸入欄被重畫移除時 iOS 冇 focusout，要靠 MutationObserver 還原。
+
 **已移除（要還原可由 git `dbc94ac` 取回）**：探索地圖、公開發布、圖鑑／稀有度、最愛、約飲、性別／生日欄、贊助購買建議、匿名需求／買入價統計。酒款上嘅 `isFavorite`、`party`、品鑑 `isPublic` 資料保留唔清；`isPublic` 紀錄仍可用 `retractSession()` 收回。Worker 相關路由同後台未刪，前端唔再呼叫。
 
 **Worker 主要路由**（`worker/worker.js`）

@@ -379,3 +379,42 @@ test('分享：不會送出存放位置', async () => {
   assert.equal(await t.ctx.publishCellarForShare(), 'S1');
   assert.ok(body.includes('b1')); assert.ok(!body.includes('保險箱'));
 });
+
+/* ---- 13. 重複掃描與底部導航列 ---- */
+async function rescan(old, result) {
+  const t = scanning(); t.ctx.cellar = [t.ctx.normalizeBottle({ id: 'b1', status: 'unopened', ...old })];
+  await t.finish(200, result); return t;
+}
+const YZ = { name: '山崎 12年', producer: 'Suntory', vintage: 'NV', vol: '700ml', category: '威士忌', vm: { ql: 80 } };
+test('重複掃描：同一款加一支，可選不增加或另存一款', async () => {
+  const old = { identification: { name: '山崎12 年', producer: 'suntory', vintage: '無年份', vol: '70cl' }, qty: 2, place: '廚房' };
+  let t = await rescan(old, YZ); let b = t.ctx.cellar[0];
+  assert.deepEqual([t.ctx.cellar.length, b.id, b.qty, b.place, t.key()], [1, 'b1', 3, '廚房', 'detail:b1']);
+  assert.match(vm.runInContext('main.innerHTML', t.ctx), /數量增至 3 支/);
+  await t.ctx.undoMerge(false); assert.deepEqual([t.ctx.cellar.length, b.qty], [1, 2]);
+  await t.ctx.undoMerge(false); assert.equal(b.qty, 2, '不可重複復原');
+  t = await rescan(old, YZ); await t.ctx.undoMerge(true);
+  assert.deepEqual([...t.ctx.cellar].map(x => t.ctx.bottleName(x) + (x.qty || 1)), ['山崎 12年1', '山崎12 年2']);
+  assert.equal(t.key(), 'detail:' + t.ctx.cellar[0].id);
+});
+test('重複掃描：不同酒、年份、酒廠、容量，或已飲用及願望，不可合併', async () => {
+  const base = { name: YZ.name, producer: YZ.producer, vintage: 'NV', vol: YZ.vol };
+  for (const o of [{ name: '白州 12年' }, { name: '山崎 18年' }, { vintage: '2015' }, { producer: 'Other' }, { vol: '350ml' }])
+    assert.equal((await rescan({ identification: { ...base, ...o } }, YZ)).ctx.cellar.length, 2, JSON.stringify(o));
+  for (const status of ['finished', 'gifted', 'wishlist']) assert.equal((await rescan({ identification: base, status }, YZ)).ctx.cellar.length, 2, status);
+});
+test('重複掃描：手動輸入的酒補上分析與相片，不覆蓋已填資料', async () => {
+  const t = await rescan({ identification: { name: '山崎12年', region: '我的產區' } }, { ...YZ, region: '大阪' }); const b = t.ctx.cellar[0];
+  assert.deepEqual([b.qty, b.identification.region, b.scan.vm.ql, b.image.slice(0, 10)], [2, '我的產區', 80, 'data:image']);
+});
+test('導航列：排序選單不會隱藏；輸入欄被重畫移除後會還原', async () => {
+  const src = read('app.js'), start = src.indexOf('(function () {'), on = {}, cls = new Set(), obs = [];
+  const doc = { activeElement: null, addEventListener: (k, f) => { on[k] = f; }, documentElement: { classList: { add: x => cls.add(x), remove: x => cls.delete(x), contains: x => cls.has(x) } } };
+  vm.runInNewContext(src.slice(start, src.indexOf('})();', start) + 5), { document: doc, window: { scrollTo() {} }, main: {}, modalContainer: {}, setTimeout, clearTimeout, MutationObserver: class { constructor(f) { this.f = f; } observe() { obs.push(this.f); } } });
+  on.focusin({ target: { tagName: 'SELECT' } }); assert.equal(cls.has('kb-open'), false);
+  const input = { tagName: 'INPUT', type: 'search' }; doc.activeElement = input;
+  on.focusin({ target: input }); assert.equal(cls.has('kb-open'), true);
+  obs[0](); await new Promise(r => setTimeout(r, 200)); assert.equal(cls.has('kb-open'), true, '打字時清單更新，不可彈出');
+  doc.activeElement = { tagName: 'BODY' }; obs[0](); await new Promise(r => setTimeout(r, 200));
+  assert.equal(cls.has('kb-open'), false);
+});
