@@ -23,6 +23,9 @@ if (!mySyncKey || (!isStrongSyncKey(mySyncKey) && !localStorage.getItem('bottles
 function getSessionToken() { try { return localStorage.getItem('bottlesense_session') || ''; } catch (e) { return ''; } }
 function setSessionToken(t) { try { if (t) localStorage.setItem('bottlesense_session', t); else localStorage.removeItem('bottlesense_session'); } catch (e) {} }
 
+// 未登入時酒款和相片只留在這部裝置，一律不上載
+function isSignedIn() { return !!localStorage.getItem('bottlesense_account_bound'); }
+
 function setSyncStatus(state) {
   window._syncState = state;
   const el = document.getElementById('syncDot');
@@ -293,7 +296,7 @@ function scheduleSync() {
 
 // 雙向同步：以 IndexedDB(主庫)為準送出，取回雲端合併結果寫回本機
 async function syncToCloudKV() {
-  if (isReadOnlyMode()) return false;
+  if (isReadOnlyMode() || !isSignedIn()) return false;
   const currentKey = localStorage.getItem("bottlesense_sync_key") || mySyncKey;
   if (!currentKey) return false;
   if (_syncing) { _syncAgain = true; return false; }
@@ -368,6 +371,33 @@ async function flushSync() {
 let _photoTimer = null;
 let _photoRunning = false;
 let _photoUnavailable = false;
+const isDataUrl = v => typeof v === 'string' && v.startsWith('data:');
+
+// 登入時送出的酒款：相片可以好大，先不送，登入後再逐張上載
+function withoutLocalPhotos(b) {
+  const { imageData, ...x } = b;
+  if (isDataUrl(x.image) || (!x.image && imageData)) {
+    delete x.image;
+    // 有時間戳但沒有值代表「刻意刪除」，會令雲端的相片消失
+    if (x._f) { x._f = { ...x._f }; delete x._f.image; }
+  }
+  if (Array.isArray(x.tastings)) x.tastings = x.tastings.map(t => { if (!isDataUrl(t.photo)) return t; const { photo, ...r } = t; return r; });
+  return x;
+}
+// 把裝置上未上載的相片放回雲端合併結果；雲端相片較新時以雲端為準
+function keepLocalPhotos(cloudCellar, local) {
+  const mine = new Map((local || []).map(b => [String(b.id), b]));
+  for (const s of cloudCellar || []) {
+    const l = mine.get(String(s.id));
+    if (!l) continue;
+    const img = l.image || l.imageData, at = b => Number(b._f && b._f.image) || 0;
+    if (isDataUrl(img) && (!s.image || at(l) > at(s))) s.image = img;
+    for (const t of s.tastings || []) {
+      const lt = (l.tastings || []).find(x => String(x.id) === String(t.id));
+      if (lt && isDataUrl(lt.photo) && !t.photo) t.photo = lt.photo;
+    }
+  }
+}
 
 function schedulePhotoMigration() {
   if (_photoUnavailable) return;
@@ -396,6 +426,7 @@ async function shrinkDataUrl(dataUrl, maxDim, q) {
 
 // 上傳單張相片，成功回傳網址，失敗回傳 null (保留 base64，之後重試)
 async function uploadPhotoDataUrl(dataUrl) {
+  if (!isSignedIn()) return null;
   try {
     let blob = dataUrlToBlob(dataUrl);
     if (blob.size > 850000) blob = dataUrlToBlob(await shrinkDataUrl(dataUrl, 1280, 0.8));
@@ -417,22 +448,29 @@ async function uploadPhotoIfNeeded(bottle) {
 }
 
 async function migratePhotosToCloud() {
-  if (_photoRunning || _photoUnavailable || isReadOnlyMode() || !navigator.onLine) return;
+  if (_photoRunning || _photoUnavailable || isReadOnlyMode() || !isSignedIn() || !navigator.onLine) return;
   _photoRunning = true;
   try {
     const all = await readAllLocal();
     let n = 0;
     for (const b of all) {
       if (n >= 30) { schedulePhotoMigration(); break; }
-      if (typeof b.image === 'string' && b.image.startsWith('data:')) {
+      const live = (window.cellar || []).find(x => String(x.id) === String(b.id));
+      let done = 0;
+      if (isDataUrl(b.image)) {
         const url = await uploadPhotoDataUrl(b.image);
-        if (!url) { if (_photoUnavailable) break; continue; }
-        b.image = url;
-        const live = (window.cellar || []).find(x => String(x.id) === String(b.id));
-        if (live) live.image = url;
-        await saveBottleToDB(live || b);
-        n++;
+        if (url) { b.image = url; if (live) live.image = url; done++; }
       }
+      for (const s of b.tastings || []) {
+        if (!isDataUrl(s.photo)) continue;
+        const url = await uploadPhotoDataUrl(s.photo);
+        if (!url) continue;
+        s.photo = url; done++;
+        const ls = live && (live.tastings || []).find(x => String(x.id) === String(s.id));
+        if (ls) ls.photo = url;
+      }
+      if (done) { await saveBottleToDB(live || b); n += done; }
+      if (_photoUnavailable) break;
     }
   } catch (e) { console.warn('photo migration failed', e); }
   _photoRunning = false;

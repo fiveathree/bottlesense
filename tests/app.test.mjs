@@ -449,3 +449,51 @@ test('維基共享資源相片：附作者與授權頁連結；其他相片不�
   assert.equal(f('data:image/png;base64,AA'), ''); assert.equal(f(''), '');
   assert.ok(!f('https://upload.wikimedia.org/wikipedia/commons/a/ab/x"onclick="y.jpg').includes('"onclick="'));
 });
+
+/* ---- 16. 未登入時資料只留在裝置；登入後才上載 (2026-12-26) ---- */
+const PIC = 'data:image/jpeg;base64,' + Buffer.alloc(300, 7).toString('base64');
+function cloud(bound) {
+  const t = boot(); t.calls = [];
+  if (bound) t.store.set('bottlesense_account_bound', 'a@b.test');
+  t.local = [{ id: 'b1', image: PIC, tastings: [{ id: 't1', photo: PIC }] }];
+  t.ctx.readAllLocal = async () => t.local;
+  t.ctx.putBottlesLocalRaw = async l => { for (const b of l) t.local = [...t.local.filter(x => x.id !== b.id), b]; };
+  t.ctx.refreshCellar = async () => { t.ctx.cellar = t.local; };
+  t.ctx.atob = atob; t.ctx.Blob = Blob;
+  t.ctx.fetch = async (u, o) => { t.calls.push([u.replace(/^.*?\/api/, '/api'), o]); return new Response(JSON.stringify(u.endsWith('/api/photo') ? { url: 'https://x.test/p' + t.calls.length } : { cellar: [] })); };
+  return t;
+}
+test('未登入：酒款和相片都不會上載', async () => {
+  const t = cloud(false);
+  await t.ctx.syncToCloudKV();
+  await t.ctx.migratePhotosToCloud();
+  assert.equal(await t.ctx.uploadPhotoDataUrl(PIC), null);
+  assert.deepEqual(t.calls.map(c => c[0]), []);
+});
+test('已登入：酒款會同步，酒款和品鑑相片都會上載', async () => {
+  const t = cloud(true);
+  await t.ctx.syncToCloudKV();
+  assert.deepEqual(t.calls.map(c => c[0]), ['/api/sync']);
+  await t.ctx.migratePhotosToCloud();
+  assert.equal(t.calls.filter(c => c[0] === '/api/photo').length, 2);
+  assert.match(t.local[0].image, /^https:/); assert.match(t.local[0].tastings[0].photo, /^https:/);
+});
+test('登入：請求不帶大型相片，裝置上的相片不會遺失', async () => {
+  const t = cloud(false); let sent;
+  t.local.push({ id: 'b2', image: PIC, _f: { image: 5 }, tastings: [] }, { id: 'b3', image: PIC, _f: { image: 9 }, tastings: [] });
+  t.ctx.fetch = async (u, o) => {
+    sent = JSON.parse(o.body);
+    // 雲端的 b2 相片較新、b3 較舊
+    const cellar = sent.localCellar.map(b => b.id === 'b2' ? { ...b, image: 'https://x.test/new', _f: { image: 8 } } : b.id === 'b3' ? { ...b, image: 'https://x.test/old', _f: { image: 2 } } : b);
+    return new Response(JSON.stringify({ success: true, email: 'a@b.test', token: 'T', syncKey: 'BTL-' + 'A'.repeat(32), cellar, deleted: {} }));
+  };
+  t.ctx.document.getElementById('login-otp').value = '123456';
+  t.ctx.rerenderPage = () => {};
+  vm.runInContext("authFlowState = { step: 'otp', email: 'a@b.test', name: '' }", t.ctx);
+  await t.ctx.executeLoginWithOtp();
+  assert.ok(!JSON.stringify(sent).includes('data:image'));
+  assert.equal(sent.localCellar.find(b => b.id === 'b3')._f.image, undefined, '不可當成刻意刪除相片');
+  const by = id => t.local.find(b => b.id === id);
+  assert.equal(by('b1').image, PIC); assert.equal(by('b1').tastings[0].photo, PIC);
+  assert.equal(by('b2').image, 'https://x.test/new'); assert.equal(by('b3').image, PIC);
+});

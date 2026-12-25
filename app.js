@@ -37,6 +37,33 @@ let currentView = 'home';
 let currentGroup = 'now'; // 'now' 現有 | 'past' 已飲用 | 'wish' 願望
 let activeFilter = 'all';
 let cellarQuery = ''; // 搜尋時跨越三組，避免找不到已飲用的酒
+/* ---------------- 搬遷：舊網址 (GitHub Pages) → 新網址 ----------------
+   瀏覽器資料綁定網址，帶不過去；登入後由雲端還原。舊網址下架後可刪除 movedNoteHTML / goNewHome。 */
+const NEW_HOME = 'https://bottlesense.fiveathree.workers.dev/';
+const onOldHome = () => location.hostname === 'fiveathree.github.io';
+// 分享和邀請連結一律用新網址
+const appUrl = () => (onOldHome() ? NEW_HOME : location.origin + location.pathname);
+function movedNoteHTML() {
+  if (!onOldHome() || isVisitorMode) return '';
+  const zh = currentLang === 'zh';
+  const needLogin = !isSignedIn() && (window.cellar || []).length > 0;
+  const text = needLogin
+    ? (zh ? 'BottleSense 已搬到新網址。請先登入備份酒窖，再到新網址登入。' : 'BottleSense has moved. Sign in here first to back up your cellar, then sign in at the new address.')
+    : isSignedIn() ? (zh ? 'BottleSense 已搬到新網址。以同一電郵登入，酒窖便會還原。' : 'BottleSense has moved. Sign in there with the same email to restore your cellar.')
+      : (zh ? 'BottleSense 已搬到新網址。' : 'BottleSense has moved.');
+  return `<p class="page-note">${text} ${needLogin
+    ? `<button class="text-btn" onclick="openSettings('auth')">${zh ? '登入備份' : 'Sign in to back up'}</button>`
+    : `<button class="text-btn" onclick="goNewHome()">${zh ? '前往新網址' : 'Go to new address'}</button>`}</p>`;
+}
+// 已登入時先確認雲端收到最新資料才離開
+async function goNewHome() {
+  if (isSignedIn()) {
+    showToast(currentLang === 'zh' ? '正在備份至雲端…' : 'Backing up to the cloud…');
+    if (!(await flushSync())) { showToast(currentLang === 'zh' ? '未能完成備份，請檢查網路後再試' : 'Backup failed, please check your connection and retry'); return; }
+  }
+  location.href = NEW_HOME;
+}
+
 let cellarSort = localStorage.getItem('bottlesense_sort') || 'new';
 
 let isVisitorMode = false;
@@ -483,6 +510,7 @@ function renderHome() {
       </section>
 
       <div class="quota-bar" id="quotaBar">${quotaBarHTML()}</div>
+      ${movedNoteHTML()}
     </div>
   `;
   refreshQuota();
@@ -717,10 +745,11 @@ function renderCellar() {
       </div>
       ${cats.length > 1 ? `<div class="filter-row">${['all', ...cats].map(c => `<button class="filter-chip ${c === activeFilter ? 'active' : ''}" aria-pressed="${c === activeFilter}" data-cat="${esc(c)}" onclick="setCellarFilter(this.dataset.cat)">${c === 'all' ? t('filter_all') : esc(dz(c))}</button>`).join('')}</div>` : ''}
       ${currentGroup === 'wish' && !isVisitorMode ? `<button class="row row-link" onclick="openRecommend()"><span class="row-main"><span class="row-title">${zh ? 'AI 推薦下一支' : 'What to try next'}</span><span class="row-sub">${zh ? '按您的酒窖口味與價位分析' : 'Based on your cellar and budget'}</span></span>${ICON.next}</button>` : ''}
+      ${movedNoteHTML()}
       <div class="row-list" id="cellar-list">${cellarListHTML(list)}</div>
       ${currentGroup === 'wish' && !isVisitorMode ? `<button class="text-btn" onclick="openManualAdd('wishlist')">${zh ? '手動輸入想買的酒' : 'Add a bottle by hand'}</button>` : ''}
       ${isVisitorMode ? `<button class="btn btn-ghost btn-block" onclick="exitVisitorMode()">${zh ? '返回我的酒窖' : 'Back to my cellar'}</button>`
-        : all.length && !localStorage.getItem('bottlesense_account_bound') ? `<p class="page-note">${zh ? '酒款目前只儲存在這部裝置。' : 'Bottles are stored on this device only.'} <button class="text-btn" onclick="openSettings('auth')">${zh ? '登入備份' : 'Sign in to back up'}</button></p>` : ''}
+        : all.length && !isSignedIn() && !onOldHome() ? `<p class="page-note">${zh ? '酒款目前只儲存在這部裝置。' : 'Bottles are stored on this device only.'} <button class="text-btn" onclick="openSettings('auth')">${zh ? '登入備份' : 'Sign in to back up'}</button></p>` : ''}
     </div>`;
 }
 function setCellarGroup(g) { currentGroup = g; activeFilter = 'all'; cellarQuery = ''; renderCellar(); }
@@ -1719,6 +1748,12 @@ async function publishCellarForShare() {
     // 存放位置屬私人資料，不放入分享
     // imageData 只係 image 嘅重複副本 (多數係大型 base64)，分享時唔送，減少上載時間
     const cellar = (window.cellar || []).map(({ imageData, place, ...b }) => (b.image || !imageData ? b : { ...b, image: imageData }));
+    // 未登入時相片未上載，會直接放入分享內容，先縮細
+    const small = async v => { if (!isDataUrl(v)) return v; try { return await shrinkDataUrl(v, 900, 0.7); } catch (e) { return v; } };
+    for (const b of cellar) {
+      b.image = await small(b.image);
+      if (Array.isArray(b.tastings)) b.tastings = await Promise.all(b.tastings.map(async s => (isDataUrl(s.photo) ? { ...s, photo: await small(s.photo) } : s)));
+    }
     const res = await apiFetch('/api/cellar/publish', {
       method: 'POST',
       body: JSON.stringify({ syncKey: key, cellar, ownerName })
@@ -1740,7 +1775,7 @@ async function shareLink(title, text, query = '') {
   let shareId = null;
   try { shareId = await publishCellarForShare(); } finally { _shareBusy = false; closeModal(); }
   if (!shareId) return;
-  const url = `${location.origin}${location.pathname}?cellar=${encodeURIComponent(shareId)}${query}${refSuffix()}`;
+  const url = `${appUrl()}?cellar=${encodeURIComponent(shareId)}${query}${refSuffix()}`;
   if (navigator.share) {
     try { await navigator.share({ title, text, url }); return; }
     catch (err) { if (err && err.name === 'AbortError') return; }
@@ -2368,7 +2403,7 @@ async function executeLoginWithOtp() {
     const localDeleted = (typeof getDeletedMap === 'function') ? getDeletedMap() : {};
     const res = await apiFetch('/api/auth/verify-otp', {
       method: 'POST',
-      body: JSON.stringify({ email, otp, syncKey: clientSyncKey, localCellar, localDeleted, ref: localStorage.getItem('bottlesense_ref') || '' })
+      body: JSON.stringify({ email, otp, syncKey: clientSyncKey, localCellar: localCellar.map(withoutLocalPhotos), localDeleted, ref: localStorage.getItem('bottlesense_ref') || '' })
     });
     const data = await res.json();
     if (!res.ok) throw new Error(apiErrorMessage(data.error, data) || '驗證失敗');
@@ -2379,9 +2414,11 @@ async function executeLoginWithOtp() {
     _authExpiredShown = false;
 
     if (data.cellar) {
+      keepLocalPhotos(data.cellar, localCellar);
       await restoreCellarToLocal(data.cellar, data.syncKey, data.name || data.email, data.deleted);
     }
     localStorage.setItem('bottlesense_account_bound', data.email);
+    schedulePhotoMigration();
     localStorage.setItem('bottlesense_profile_name', data.name || email.split('@')[0]);
     localStorage.setItem('bottlesense_registered', 'true');
     closeModal();
@@ -2949,7 +2986,7 @@ async function redeemCode() {
 }
 function inviteLink() {
   const me = getMe();
-  return me && me.refCode ? `${location.origin}${location.pathname}?ref=${me.refCode}` : '';
+  return me && me.refCode ? `${appUrl()}?ref=${me.refCode}` : '';
 }
 async function shareInvite() {
   const link = inviteLink();

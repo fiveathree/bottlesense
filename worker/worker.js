@@ -285,7 +285,7 @@ function cleanPairing(p) {
 }
 
 // ============ 通用工具 ============
-const DEFAULT_ORIGINS = ['https://fiveathree.github.io'];
+const DEFAULT_ORIGINS = ['https://fiveathree.github.io', 'https://bottlesense.fiveathree.workers.dev'];
 
 function allowedOrigin(request, env) {
   const origin = request.headers.get('Origin');

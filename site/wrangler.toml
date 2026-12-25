@@ -1,0 +1,11 @@
+# The app on Cloudflare. Separate from the API Worker in /worker (bottlesense-api).
+name = "bottlesense"
+compatibility_date = "2026-10-01"
+
+[build]
+command = "node build.mjs"
+
+[assets]
+directory = "./dist"
+# Keep admin.html and privacy.html at their own addresses instead of redirecting them.
+html_handling = "none"
