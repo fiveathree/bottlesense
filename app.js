@@ -298,6 +298,9 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({
   '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
 }[c]));
 
+// 放入 onclick="f('...')" 的值一律用 jsArg：esc 的 &#39; 在屬性內會被瀏覽器還原成引號，擋不住跳出字串
+const jsArg = (v) => String(v ?? '').replace(/[^\w.-]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+
 const uid = () => 'btl-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2,8);
 
 function safeIdentification(b) { return b?.identification || {}; }
@@ -615,7 +618,7 @@ function cellarRowHTML(b, rank) {
   const tag = cellarSort === 'score' ? (score ? (zh ? score + ' 分' : String(score)) : (zh ? '未評分' : 'No score'))
     : cellarSort === 'price' ? (mid ? fmtMoney(mid, priceCur()) : (zh ? '未有價格' : 'No price'))
     : group === 'now' && hasAdvice(b) && !(b.status === 'kept' && key === 'keep') ? VERDICTS[key][zh ? 'tagZh' : 'tagEn'] : '';
-  return `<button class="row" onclick="renderBottleDetail('${esc(b.id)}')">
+  return `<button class="row" onclick="renderBottleDetail('${jsArg(b.id)}')">
       ${rank ? `<span class="row-rank" aria-label="${zh ? '第 ' + rank + ' 名' : 'Rank ' + rank}">${rank}</span>` : cellarSort === 'score' ? '<span class="row-rank">-</span>' : ''}
       ${thumbHTML(b)}
       <span class="row-main"><span class="row-title">${esc(bottleName(b))}</span><span class="row-sub">${esc(sub)}</span></span>
@@ -872,7 +875,7 @@ function criticsBodyHTML(b, vm) {
       <div class="fold-foot">
         <span>${c && c.verified ? (zh ? '已上網查證，僅供參考' : 'Web-checked, for reference only') : (zh ? 'AI 整理，僅供參考' : 'AI summary, for reference only')}</span>
         ${infoBtn()}
-        ${isVisitorMode ? '' : `<button class="text-btn" id="cr-verify-btn" onclick="verifyCritics('${esc(b.id)}')">${c && c.verified ? (zh ? '重新查證' : 'Re-check') : (zh ? '查證評分' : 'Verify')}</button>`}
+        ${isVisitorMode ? '' : `<button class="text-btn" id="cr-verify-btn" onclick="verifyCritics('${jsArg(b.id)}')">${c && c.verified ? (zh ? '重新查證' : 'Re-check') : (zh ? '查證評分' : 'Verify')}</button>`}
       </div>`;
 }
 async function verifyCritics(id) {
@@ -914,7 +917,7 @@ function pairingBodyHTML(b) {
   return `
       <div class="fold-foot">
         <span>${zh ? '尚未有配餐建議' : 'No pairing suggestion yet'}</span>
-        <button class="text-btn" id="pair-btn" onclick="fetchPairing('${esc(b.id)}')">${zh ? '取得配餐建議' : 'Get pairing'}</button>
+        <button class="text-btn" id="pair-btn" onclick="fetchPairing('${jsArg(b.id)}')">${zh ? '取得配餐建議' : 'Get pairing'}</button>
       </div>`;
 }
 async function fetchPairing(id) {
@@ -956,10 +959,10 @@ function priceBodyHTML(b) {
       <dl class="facts">
         <div><dt>${zh ? '零售參考價' : 'Retail'}</dt><dd>${rng(pi.retail)}</dd></div>
         <div><dt>${zh ? '市場行情' : 'Market'}</dt><dd>${rng(pi.market)}</dd></div>
-        ${isVisitorMode ? '' : `<div><dt><label for="buy-input">${zh ? '買入價' : 'You paid'} (${cur})</label></dt><dd><input id="buy-input" class="text-input" type="number" inputmode="decimal" min="0" value="${buyLocal ? Math.round(buyLocal) : ''}" onchange="setBuyPrice('${esc(b.id)}')"></dd></div>`}
+        ${isVisitorMode ? '' : `<div><dt><label for="buy-input">${zh ? '買入價' : 'You paid'} (${cur})</label></dt><dd><input id="buy-input" class="text-input" type="number" inputmode="decimal" min="0" value="${buyLocal ? Math.round(buyLocal) : ''}" onchange="setBuyPrice('${jsArg(b.id)}')"></dd></div>`}
       </dl>
       ${priceNote(b) ? `<p>${esc(priceNote(b))}</p>` : ''}
-      <div class="fold-foot"><span>${!pi.retail && !pi.market ? (zh ? '重新掃描可取得 AI 估價' : 'Rescan to get an AI estimate') : (zh ? 'AI 估算，只供參考' : 'AI estimate')}</span>${infoBtn()}<button class="text-btn" onclick="cycleCurrency('${esc(b.id)}')">${zh ? '貨幣' : 'Currency'} ${cur}</button></div>
+      <div class="fold-foot"><span>${!pi.retail && !pi.market ? (zh ? '重新掃描可取得 AI 估價' : 'Rescan to get an AI estimate') : (zh ? 'AI 估算，只供參考' : 'AI estimate')}</span>${infoBtn()}<button class="text-btn" onclick="cycleCurrency('${jsArg(b.id)}')">${zh ? '貨幣' : 'Currency'} ${cur}</button></div>
       <div class="info-text" hidden>${info}</div>`;
 }
 function priceRangeText(r) { const cur = priceCur(); return `${fmtMoney(r[0], cur)} - ${fmtMoney(r[1], cur).replace(CUR_SYM[cur], '')}`; }
@@ -1003,7 +1006,7 @@ function verdictAction(b, key) {
   return key === 'gift' ? 'gift' : ''; // 開瓶或慢飲：頁底的「記錄品鑑」就是下一步
 }
 function verdictActionHTML(b, key) {
-  const zh = currentLang === 'zh', id = esc(b.id);
+  const zh = currentLang === 'zh', id = jsArg(b.id);
   const act = {
     keep: [zh ? '移至珍藏' : 'Move to Treasured', `moveStatus('${id}', 'kept')`],
     gift: [zh ? '標示為已饋贈' : 'Mark as gifted', `moveStatus('${id}', 'gifted')`]
@@ -1141,7 +1144,7 @@ function renderBottleDetail(id) {
   window._detailId = id;
   if (foldState.id !== String(id)) foldState = { id: String(id), open: new Set() };
 
-  const zh = currentLang === 'zh', bid = esc(b.id);
+  const zh = currentLang === 'zh', bid = jsArg(b.id);
   const x = safeIdentification(b);
   const conf = Number(x.conf ?? x.confidence ?? 0);
   const vm = bottleVM(b);
@@ -1210,7 +1213,7 @@ function openStockSheet(id) {
   const b = (window.cellar || []).find(x => String(x.id) === String(id));
   if (!b || blockIfVisitor()) return;
   const zh = currentLang === 'zh';
-  sheetHTML(zh ? '數量與位置' : 'Quantity and place', `${stockFieldsHTML(b)}<button class="btn btn-primary btn-block" onclick="saveStock('${esc(b.id)}')">${zh ? '儲存' : 'Save'}</button>`);
+  sheetHTML(zh ? '數量與位置' : 'Quantity and place', `${stockFieldsHTML(b)}<button class="btn btn-primary btn-block" onclick="saveStock('${jsArg(b.id)}')">${zh ? '儲存' : 'Save'}</button>`);
 }
 async function saveStock(id) {
   const b = (window.cellar || []).find(x => String(x.id) === String(id));
@@ -1255,14 +1258,14 @@ function openStatusSheet(id) {
   const b = (window.cellar || []).find(x => String(x.id) === String(id));
   if (!b || blockIfVisitor()) return;
   sheetHTML(currentLang === 'zh' ? '更改狀態' : 'Change status', Object.keys(STATUS_LABEL).map(st =>
-    `<button class="menu-row" aria-pressed="${b.status === st}" onclick="closeModal(); moveStatus('${esc(b.id)}', '${st}')"><span>${statusName(st)}</span>${b.status === st ? svgIcon('<path d="m5 12 5 5 9-10"/>') : ''}</button>`).join(''));
+    `<button class="menu-row" aria-pressed="${b.status === st}" onclick="closeModal(); moveStatus('${jsArg(b.id)}', '${st}')"><span>${statusName(st)}</span>${b.status === st ? svgIcon('<path d="m5 12 5 5 9-10"/>') : ''}</button>`).join(''));
 }
 function openBottleMenu(id) {
   const b = (window.cellar || []).find(x => String(x.id) === String(id));
   if (!b || blockIfVisitor()) return;
   sheetHTML(bottleName(b), `
-    <button class="menu-row" onclick="openEditBottleModal('${esc(b.id)}')"><span>${t('edit_info')}</span>${ICON.next}</button>
-    <button class="menu-row menu-danger" onclick="closeModal(); deleteBottle('${esc(b.id)}')"><span>${t('btn_remove')}</span></button>`);
+    <button class="menu-row" onclick="openEditBottleModal('${jsArg(b.id)}')"><span>${t('edit_info')}</span>${ICON.next}</button>
+    <button class="menu-row menu-danger" onclick="closeModal(); deleteBottle('${jsArg(b.id)}')"><span>${t('btn_remove')}</span></button>`);
 }
 function openPhoto(id) {
   const b = (window.cellar || []).find(x => String(x.id) === String(id));
@@ -1270,12 +1273,12 @@ function openPhoto(id) {
 }
 
 function timelineHTML(b) {
-  const zh = currentLang === 'zh', bid = esc(b.id);
+  const zh = currentLang === 'zh', bid = jsArg(b.id);
   const list = (b.tastings || []).slice().sort((p, q) => String(q.dateStr || q.date || '').localeCompare(String(p.dateStr || p.date || '')));
   if (!list.length) return `<p class="muted">${t('no_logs')}</p>`;
   const shown = foldState.open.has('all-logs') ? list : list.slice(0, 4);
   return shown.map(x => {
-    const sid = esc(x.id), r = Number(x.rating) || 5;
+    const sid = jsArg(x.id), r = Number(x.rating) || 5;
     const place = [x.location, x.companions].filter(Boolean).join(' · ');
     return `
       <article class="log">
@@ -1387,7 +1390,7 @@ async function moveStatus(id, newStatus, scope) {
   const zh = currentLang === 'zh', qty = bottleQty(b);
   const leaving = groupOf(b) === 'now' && ['finished', 'gifted'].includes(newStatus) && qty > 1;
   if (leaving && !scope) {
-    const row = (s, label) => `<button class="menu-row" onclick="closeModal(); moveStatus('${esc(b.id)}', '${newStatus}', '${s}')"><span>${label}</span>${ICON.next}</button>`;
+    const row = (s, label) => `<button class="menu-row" onclick="closeModal(); moveStatus('${jsArg(b.id)}', '${newStatus}', '${s}')"><span>${label}</span>${ICON.next}</button>`;
     sheetHTML(statusName(newStatus), row('one', zh ? '只計 1 支' : 'Just 1 bottle') + row('all', zh ? `全部 ${qty} 支` : `All ${qty} bottles`));
     return;
   }
@@ -1444,7 +1447,7 @@ function openEditBottleModal(id) {
 
         <div style="display:flex; gap:10px; margin-top:18px;">
           <button class="btn btn-ghost btn-block" onclick="closeModal()">${currentLang==='zh'?'取消':'Cancel'}</button>
-          <button class="btn btn-primary btn-block" onclick="saveEditedBottle('${esc(b.id)}')">${currentLang==='zh'?'儲存':'Save'}</button>
+          <button class="btn btn-primary btn-block" onclick="saveEditedBottle('${jsArg(b.id)}')">${currentLang==='zh'?'儲存':'Save'}</button>
         </div>
       </div>
     </div>
@@ -1528,7 +1531,7 @@ function openAddSessionModal(bottleId, editId) {
 
         <div class="sess-actions">
           <button class="btn btn-ghost btn-block" onclick="closeModal()">${currentLang==='zh' ? '取消' : 'Cancel'}</button>
-          <button class="btn btn-primary btn-block" onclick="saveNewSession('${esc(bottleId)}')">${currentLang==='zh' ? '儲存' : 'Save'}</button>
+          <button class="btn btn-primary btn-block" onclick="saveNewSession('${jsArg(bottleId)}')">${currentLang==='zh' ? '儲存' : 'Save'}</button>
         </div>
       </div>
     </div>

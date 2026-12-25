@@ -1214,7 +1214,9 @@ export default {
       // ---------- 酒窖分享 ----------
       if (path === '/api/cellar/publish' && request.method === 'POST') {
         const { syncKey, cellar, ownerName } = await readJson(request, 24_000_000);
-        if (!cellar) throw new HttpError(400, 'MISSING_CELLAR');
+        if (!Array.isArray(cellar)) throw new HttpError(400, 'MISSING_CELLAR');
+        // 正常編號不會有這些字元；帶有的一律當作惡意內容 (舊版前端會把編號放進 onclick)
+        if (cellar.some(b => !b || typeof b !== 'object' || /['"`<>&\\()]/.test(String(b.id ?? '')))) throw new HttpError(400, 'BAD_CELLAR');
         await requireKeyAccess(request, kv, syncKey);
         const shareId = await shareIdOf(syncKey);
         let likes = 0, cheers = [];

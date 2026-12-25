@@ -50,7 +50,7 @@ svg{width:100%;height:auto;max-height:200px;display:block}
 </div></div>
 <script>
 const API="https://bottlesense-api.fiveathree.workers.dev";let T=sessionStorage.getItem('bs_adm')||'',D=null;
-const $=id=>document.getElementById(id),E=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const $=id=>document.getElementById(id),J=s=>String(s==null?'':s).replace(/[^\w.-]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')),E=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function api(p,o){const r=await fetch(API+p,Object.assign({headers:{Authorization:'Bearer '+T,'Content-Type':'application/json'}},o||{}));if(!r.ok)throw new Error(r.status);return r.json()}
 async function go(){T=$('tok').value.trim();try{await load();sessionStorage.setItem('bs_adm',T)}catch(e){$('lerr').textContent='登入失敗 ('+e.message+')'}}
 function out(){sessionStorage.removeItem('bs_adm');location.reload()}
@@ -68,7 +68,7 @@ $('kpi').innerHTML=[['註冊用戶',t.users],['期內掃描',sum(s,'scan')],['�
 chart('ch1',s,['scan_user','scan_guest'],[['quota_out','#e06c6c']]);chart('ch2',s,[],[['active','#d4af37'],['signup','#6cc08b']]);
 const agg=p=>{const r={};s.forEach(x=>{for(const k in x)if(k.startsWith(p))r[k.slice(p.length)]=(r[k.slice(p.length)]||0)+x[k]});return r};
 bars('cat',agg('c:'));bars('cty',agg('k:'),10);const m=agg('mdl:');$('mdl').textContent='模型分佈：'+(Object.entries(m).map(([k,v])=>k+' '+v).join('、')||'暫無');cost();
-$('modn').textContent=fl.length+' 項';$('mod').innerHTML=fl.length?fl.map(i=>`<div class="it"><div><span class="tag">${i._flag==='pending'?'待審':'被舉報 '+i._reports}</span> <b>${E(i.name||i.title||i.id)}</b><div class="dim">${E([i.country,i.region,i.place||i.city].filter(Boolean).join(' · '))}</div></div><div class="row"><button class="sm" onclick="mod('approve','${E(i.id)}')">通過</button><button class="sm dng" onclick="mod('remove','${E(i.id)}')">移除</button></div></div>`).join(''):'<span class="dim">沒有待處理項目</span>';
+$('modn').textContent=fl.length+' 項';$('mod').innerHTML=fl.length?fl.map(i=>`<div class="it"><div><span class="tag">${i._flag==='pending'?'待審':'被舉報 '+i._reports}</span> <b>${E(i.name||i.title||i.id)}</b><div class="dim">${E([i.country,i.region,i.place||i.city].filter(Boolean).join(' · '))}</div></div><div class="row"><button class="sm" onclick="mod('approve','${J(i.id)}')">通過</button><button class="sm dng" onclick="mod('remove','${J(i.id)}')">移除</button></div></div>`).join(''):'<span class="dim">沒有待處理項目</span>';
 const me=st.merchants||{};$('mer').innerHTML=Object.keys(me).length?Object.entries(me).map(([k,v])=>`<div class="bar"><span>${E(k)}</span><em>${Object.entries(v).map(([a,b])=>E(a)+' '+b).join(' / ')}</em></div>`).join(''):'<span class="dim">暫無數據</span>';
 mload();$('dem').innerHTML=(st.demand||[]).slice(0,15).map(x=>`<div class="bar"><span>${E(x.name||x.k||x.type)} <span class="tag">${({wishlist:'想買',scan:'掃描',share_wishlist:'分享想買'})[x.type]||E(x.type)}</span></span><em>${x.c}</em></div>`).join('')||'<span class="dim">暫無數據</span>'}
 

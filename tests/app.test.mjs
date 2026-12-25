@@ -418,3 +418,27 @@ test('導航列：排序選單不會隱藏；輸入欄被重畫移除後會還�
   doc.activeElement = { tagName: 'BODY' }; obs[0](); await new Promise(r => setTimeout(r, 200));
   assert.equal(cls.has('kb-open'), false);
 });
+
+/* ---- 分享酒窖：惡意編號不可執行 ---- */
+test('分享頁：酒款編號帶引號時，撳掣不可執行編號內的程式', () => {
+  const id = "x');globalThis.pwn=1;//\"<b>";
+  const t = boot(); vm.runInContext('isVisitorMode = true', t.ctx);
+  const html = t.ctx.cellarRowHTML(t.bottle({ id, status: 'unopened' }));
+  const attr = html.match(/onclick="([^"]*)"/)[1]; // 編碼後不含 HTML 實體，所以屬性值即是程式碼
+  assert.ok(!/&#39;|&quot;/.test(attr), attr);
+  let got; vm.runInNewContext(attr, { renderBottleDetail: x => { got = x; }, get globalThis() { throw new Error('執行了編號內的程式'); } });
+  assert.equal(got, id, '編號要原樣傳到函數');
+});
+test('所有 onclick 內的值都要經 jsArg，不可用 esc', () => {
+  for (const f of ['app.js', 'admin.html']) {
+    const bad = read(f).split('\n').filter(l => /\bon[a-z]+="[^"]*'\$\{(esc|E)\(/.test(l) || /\b[bs]?id = esc\(/.test(l));
+    assert.deepEqual(bad, [], f + '：放入 onclick 的值請改用 jsArg()');
+  }
+});
+test('Worker：分享內容不是清單，或編號有危險字元，一律拒絕', async () => {
+  const worker = (await import('data:text/javascript;base64,' + Buffer.from(read('worker/worker.js').replace(/import\s*\{\s*DurableObject\s*\}\s*from\s*['"]cloudflare:workers['"];?/, 'class DurableObject {}')).toString('base64'))).default;
+  const send = async cellar => (await worker.fetch(new Request('https://x/api/cellar/publish', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://fiveathree.github.io' }, body: JSON.stringify({ syncKey: 'k', cellar }) }), { CELLAR_KV: { get: async () => null, put: async () => {} } }, { waitUntil() {} })).json();
+  assert.equal((await send([{ id: "x');alert(1)//" }])).error, 'BAD_CELLAR');
+  assert.equal((await send('x')).error, 'MISSING_CELLAR');
+  assert.notEqual((await send([{ id: 'btl-abc-123' }, { id: 42 }])).error, 'BAD_CELLAR');
+});
