@@ -442,3 +442,10 @@ test('Worker：分享內容不是清單，或編號有危險字元，一律拒�
   assert.equal((await send('x')).error, 'MISSING_CELLAR');
   assert.notEqual((await send([{ id: 'btl-abc-123' }, { id: 42 }])).error, 'BAD_CELLAR');
 });
+
+test('維基共享資源相片：附作者與授權頁連結；其他相片不附', () => {
+  const f = boot().ctx.commonsCreditHTML;
+  assert.match(f('https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Yamazaki_12.jpg/260px-Yamazaki_12.jpg'), /href="https:\/\/commons\.wikimedia\.org\/wiki\/File:Yamazaki_12\.jpg"/);
+  assert.equal(f('data:image/png;base64,AA'), ''); assert.equal(f(''), '');
+  assert.ok(!f('https://upload.wikimedia.org/wikipedia/commons/a/ab/x"onclick="y.jpg').includes('"onclick="'));
+});

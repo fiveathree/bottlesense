@@ -548,6 +548,7 @@ function showRecoModal(d) {
             <div class="reco-name">${esc(p.name)}${p.vintage && p.vintage !== 'NV' ? ` <span class="reco-vin">${esc(p.vintage)}</span>` : ''}</div>
             <div class="reco-meta">${esc([p.producer, place(p)].filter(Boolean).join(' ・ '))}</div>
             <div class="reco-why">${esc(p.why)}</div>
+            <div id="reco-credit-${i}">${commonsCreditHTML(p.img)}</div>
             </div></div>
             <button class="btn btn-ghost btn-sm reco-add" id="reco-add-${i}" ${added.has(String(p.name).toLowerCase()) ? 'disabled' : ''} onclick="addRecoToWishlist(${i})">${added.has(String(p.name).toLowerCase()) ? (zh ? '已在願望清單' : 'In wishlist') : (zh ? '加入願望清單' : 'Add to wishlist')}</button>
           </div>`).join('')}
@@ -555,6 +556,11 @@ function showRecoModal(d) {
       </div>
     </div>`;
   loadRecoImages();
+}
+// 維基共享資源的相片多數要求標示作者與授權；檔案頁列明兩者，所以附上連結
+function commonsCreditHTML(url) {
+  const m = String(url || '').match(/^https:\/\/upload\.wikimedia\.org\/wikipedia\/commons\/(?:thumb\/)?\w\/\w\w\/([^/?#]+)/);
+  return m ? `<a class="muted" href="https://commons.wikimedia.org/wiki/File:${esc(m[1])}" target="_blank" rel="noopener">${currentLang === 'zh' ? '相片：維基共享資源（作者與授權）' : 'Photo: Wikimedia Commons (author and licence)'}</a>` : '';
 }
 async function loadRecoImages() {
   const picks = window._recoPicks || [];
@@ -567,6 +573,8 @@ async function loadRecoImages() {
     } catch (e) { p.img = ''; }
     const box = document.getElementById('reco-img-' + i);
     if (box && p.img) box.innerHTML = `<img src="${esc(p.img)}" alt="">`;
+    const credit = document.getElementById('reco-credit-' + i);
+    if (credit) credit.innerHTML = commonsCreditHTML(p.img);
   }));
   try { const c = JSON.parse(localStorage.getItem('bottlesense_reco') || 'null'); if (c && c.data) { c.data.picks = picks; localStorage.setItem('bottlesense_reco', JSON.stringify(c)); } } catch (e) {}
 }
@@ -1167,6 +1175,7 @@ function renderBottleDetail(id) {
         <div>
           <h1>${esc(bottleName(b))}</h1>
           <p class="muted">${esc([vintageText(b), dz(bottleCategory(b)), bottleRegionDisp(b) || bottleCountryDisp(b)].filter(Boolean).join(' · '))}</p>
+          <div>${commonsCreditHTML(bottleImage(b))}</div>
           ${isVisitorMode ? `<span class="muted">${statusName(b.status)}</span>` : `<button class="status-btn" onclick="openStatusSheet('${bid}')">${statusName(b.status)}${ICON.down}</button>`}
         </div>
       </header>
